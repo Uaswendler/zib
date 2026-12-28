@@ -1,0 +1,12 @@
+# Zib — Kokoro text-to-speech venv (C:\AI\kokoro\venv), kept separate from the app so the
+# heavy torch/CUDA stack doesn't tangle with the GUI venv. Zib's app shells out to this
+# interpreter (set ZIB_KOKORO_VENV if you put it elsewhere). Python 3.11 on Windows.
+#
+# torch MUST be the CUDA build if you want GPU speech + GPU Whisper. Install it first, from the
+# PyTorch CUDA index, then the rest:
+#   pip install torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+# (CPU-only is fine too — drop the +cu128 and the index-url — just slower.)
+
+kokoro==0.9.4          # the TTS model wrapper (pulls misaki, transformers)
+soundfile==0.14.0
+# torch==2.11.0+cu128  # install separately from the CUDA index, see the note above

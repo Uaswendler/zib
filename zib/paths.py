@@ -12,7 +12,10 @@ USAGE_FILE = HOME / "claude_usage.json"
 LOCK_FILE = HOME / "zib.lock"
 STOP_FLAG = HOME / "stopped.flag"  # Zib writes this when the user quits, so the watchdog stands down
 WATCHDOG_LOG = HOME / "watchdog.log"
-KOKORO_PYTHON = Path(r"C:\AI\kokoro\venv\Scripts\python.exe")
-CUDA_LIBRARIES = Path(r"C:\AI\kokoro\venv\Lib\site-packages\torch\lib")
+# The Kokoro text-to-speech engine runs in its own venv (heavy torch/CUDA deps kept out of the app).
+# Set ZIB_KOKORO_VENV to wherever you made it; these derive the interpreter and the CUDA DLLs Whisper borrows.
+KOKORO_VENV = Path(os.environ.get("ZIB_KOKORO_VENV", r"C:\AI\kokoro\venv"))
+KOKORO_PYTHON = KOKORO_VENV / "Scripts" / "python.exe"
+CUDA_LIBRARIES = KOKORO_VENV / "Lib" / "site-packages" / "torch" / "lib"
 CLAUDE_DATA = Path(os.environ.get("LOCALAPPDATA", "")) / "Claude-Data"
 OLLAMA_EXE = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"

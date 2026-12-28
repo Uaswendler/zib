@@ -1,5 +1,6 @@
 """Talks to the local Ollama model."""
 import json
+import os
 import re
 import urllib.request
 from collections.abc import Iterator
@@ -8,9 +9,11 @@ from zib.claude import Request
 from zib.memory import Memory
 from zib.persona import system_prompt
 
-OLLAMA_URL = "http://127.0.0.1:11434"
-MODEL = "qwen3.6:35b-a3b"
-KEEP_ALIVE = "60m"
+# All three are overridable by environment, so Zib can point at a lighter model or a remote Ollama.
+# For the camera / screen / clipboard sight features the model must be VISION-capable (multimodal).
+OLLAMA_URL = os.environ.get("ZIB_OLLAMA_URL", "http://127.0.0.1:11434")
+MODEL = os.environ.get("ZIB_MODEL", "qwen3.6:35b-a3b")
+KEEP_ALIVE = os.environ.get("ZIB_KEEP_ALIVE", "60m")
 CONTEXT_TOKENS = 6144
 MAX_REPLY_TOKENS = 220
 MAX_ACTIONS = 3
