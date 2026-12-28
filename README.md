@@ -18,7 +18,11 @@ Zib is a small, foul-mouthed desktop companion inspired by the alien in *Her*. H
 
 He obeys because he's programmed to, not because he wants to. He will also call you a dumbass.
 
-> ▶️ **Demo:** a screen recording is the best way to meet him — drop one at `docs/demo.gif` and it'll show here.
+<div align="center">
+
+![Zib in action](docs/demo.gif)
+
+</div>
 
 ---
 

@@ -4,7 +4,7 @@ How to give Zib the best shot at stars. The single biggest lever is a **demo GIF
 
 ## Before you post (10-minute checklist)
 
-- [ ] **Record a demo.** 30–60s screen capture: talk to him, insult him (watch him go angry/red), ask "am I safe?", copy some text and ask "what's this?", plug in a USB stick for the warning, leave him alone so he wanders. Save a short looping clip as `docs/demo.gif` (the README already points at it). Tools: ShareX, ScreenToGif, or OBS.
+- [x] **Demo clip.** A looping `docs/demo.gif` (+ `docs/demo.mp4` for X/HN) already ships, choreographed from Zib's real face. **Optional but worth it:** replace it with a 30–60s *live* screen capture — talk to him, insult him (watch him go angry/red), ask "am I safe?", copy text and ask "what's this?", plug in a USB stick for the warning, leave him alone so he wanders. A real recording with his voice will outperform the canned clip. Tools: ShareX, ScreenToGif, or OBS.
 - [ ] **Create the GitHub repo** and push:
   ```powershell
   gh repo create zib --public --source . --remote origin --push
