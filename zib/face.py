@@ -2,6 +2,7 @@
 import math
 import random
 import time
+from typing import NamedTuple
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QRadialGradient
@@ -19,6 +20,63 @@ IDLE_BEFORE_WANDER = 25.0      # left alone this long, he starts roaming the des
 WANDER_EVERY = (10.0, 26.0)    # random seconds between picking a new spot to amble to
 WANDER_STEP = 2.0              # px per frame while wandering off (slow amble)
 RETURN_STEP = 7.0             # px per frame heading home when you come back (quicker, attentive)
+
+BORED_AFTER_SECONDS = 20.0    # ignored this long, his face goes slack and bored (before he wanders at 25s)
+FLASH_DECAY = 0.93            # how fast a momentary reaction (surprise, glee) fades back to baseline
+MOOD_JUMP = 0.22             # a mood swing bigger than this flashes delight (up) or anger (down)
+
+
+class Look(NamedTuple):
+    """One facial expression as a few numbers the painter reads. All blend-able."""
+    brow_tilt: float   # inner brow ends: + angles them down (angry), - raises them (surprised/happy)
+    brow_lift: float   # brows shifted up (+) or down (-)
+    lid: float         # upper lids: + droop shut (bored/smug), - fly open wide (surprised)
+    pupil: float       # eye/pupil size, 1.0 = normal
+    mouth: float       # mouth curve: -1 frown .. +1 grin
+    smirk: float       # one-sided lift of mouth and brow (smug)
+    gape: float        # mouth hanging open in an O (surprised)
+
+
+NEUTRAL = Look(brow_tilt=0.1, brow_lift=0.0, lid=0.0, pupil=1.0, mouth=0.0, smirk=0.0, gape=0.0)
+EXPRESSIONS = {
+    "neutral": NEUTRAL,
+    "angry": Look(1.0, -2.0, 0.2, 0.9, -0.7, 0.0, 0.0),
+    "smug": Look(-0.2, 1.5, 0.45, 0.95, 0.25, 1.0, 0.0),
+    "bored": Look(0.0, -1.0, 0.6, 0.9, -0.15, 0.1, 0.0),
+    "surprised": Look(-0.9, 7.0, -0.3, 1.35, 0.1, 0.0, 1.0),
+    "delighted": Look(-0.5, 3.0, -0.05, 1.15, 1.0, 0.0, 0.1),
+    "thinking": Look(0.25, 2.0, 0.1, 1.0, -0.05, 0.25, 0.0),
+}
+
+
+def blend(a: Look, b: Look, t: float) -> Look:
+    """Mix two looks: t=0 is a, t=1 is b."""
+    if t <= 0.0:
+        return a
+    if t >= 1.0:
+        return b
+    return Look(*(av + (bv - av) * t for av, bv in zip(a, b)))
+
+
+def baseline_look(mood: float) -> Look:
+    """His resting face for a given mood, before any passing reaction."""
+    return Look(brow_tilt=-mood * 0.5 + 0.1, brow_lift=mood * 1.5, lid=0.12 * max(0.0, -mood - 0.3),
+                pupil=1.0, mouth=mood * 0.5, smirk=0.0, gape=0.0)
+
+
+def target_look(mood: float, state: str, level: float, idle_seconds: float,
+                flash: str | None, flash_mix: float) -> Look:
+    """What his face should be aiming at this instant, from mood, state and what's happening."""
+    base = baseline_look(mood)
+    if flash is not None and flash_mix > 0.02:
+        return blend(base, EXPRESSIONS[flash], min(1.0, flash_mix))   # a passing reaction wins
+    if state == "thinking":
+        return blend(base, EXPRESSIONS["thinking"], 0.85)
+    if level > 0.08 and mood > 0.25:
+        return blend(base, EXPRESSIONS["smug"], 0.7)                  # talking in a good mood = smug
+    if idle_seconds > BORED_AFTER_SECONDS and mood > -0.3:
+        return blend(base, EXPRESSIONS["bored"], min(1.0, (idle_seconds - BORED_AFTER_SECONDS) / 12))
+    return base
 
 
 def step_toward(current: tuple[float, float], target: tuple[float, float], max_step: float) -> tuple[float, float]:
@@ -65,6 +123,9 @@ class Face(QWidget):
         self._active_at = time.monotonic()
         self._next_wander = self._active_at + IDLE_BEFORE_WANDER
         self._perk = 0.0                   # a little hop when he notices you're back
+        self._look = NEUTRAL               # his current (smoothed) expression
+        self._flash_name = "neutral"       # a momentary reaction (surprised/delighted/angry)
+        self._flash_mix = 0.0              # how strong that reaction is right now, decays each frame
         self._input = QLineEdit(self)
         self._input.setGeometry(30, HEIGHT - 36, WIDTH - 60, 30)
         self._input.setPlaceholderText("Type to Zib, Enter to send")
@@ -86,10 +147,26 @@ class Face(QWidget):
 
     def set_hearing(self, peak: float) -> None:
         """Light the antenna when the microphone picks something up."""
-        self._hearing = max(self._hearing, min(1.0, peak / 0.01))
+        level = max(self._hearing, min(1.0, peak / 0.01))
+        if self._hearing < 0.2 and level > 0.5:
+            self._flash("surprised")   # a sudden sound after quiet makes him jump
+        self._hearing = level
 
     def set_mood(self, mood: float) -> None:
+        delta = mood - self._mood
+        if delta > MOOD_JUMP:
+            self._flash("delighted")
+        elif delta < -MOOD_JUMP:
+            self._flash("angry")
         self._mood = mood
+
+    def express(self, name: str) -> None:
+        """Make a face on purpose, for a moment — e.g. face.express('smug')."""
+        if name in EXPRESSIONS:
+            self._flash(name)
+
+    def _flash(self, name: str) -> None:
+        self._flash_name, self._flash_mix = name, 1.0
 
     def set_state(self, state: str) -> None:
         self.state = state
@@ -146,9 +223,14 @@ class Face(QWidget):
         self._hearing *= 0.85
         self._shown_mood += (self._mood - self._shown_mood) * 0.08
         self._perk *= 0.88
+        self._flash_mix *= FLASH_DECAY
+        now = time.monotonic()
+        aim = target_look(self._shown_mood, self.state, self._level, now - self._active_at,
+                          self._flash_name if self._flash_mix > 0.02 else None, self._flash_mix)
+        self._look = blend(self._look, aim, 0.18)  # ease toward it, so faces morph instead of snapping
         if self._level > 0:
-            self._text_until = max(self._text_until, time.monotonic() + 2)
-        self._wander(time.monotonic())
+            self._text_until = max(self._text_until, now + 2)
+        self._wander(now)
         self.update()
 
     def mousePressEvent(self, event) -> None:
@@ -244,27 +326,37 @@ class Face(QWidget):
         if now > self._blink_at + 0.13:
             self._blink_at = now + random.uniform(2, 5)
         is_closed = now > self._blink_at or self.state in ("nap", "waking")
-        look = math.sin(now * 0.7) * 4 if self.state != "thinking" else 7
+        emote = self._look
+        gaze = math.sin(now * 0.7) * 4 if self.state != "thinking" else 7
         lift = -6 if self.state == "thinking" else 0
         for side in (-1, 1):
-            eye = QPointF(x + side * 30 + look, y - 18 + lift)
+            eye = QPointF(x + side * 30 + gaze, y - 18 + lift)
             painter.setPen(QPen(INK, 4, Qt.SolidLine, Qt.RoundCap))
             if is_closed:
                 painter.drawLine(QPointF(eye.x() - 11, eye.y()), QPointF(eye.x() + 11, eye.y()))
             else:
+                width = 11 * emote.pupil
+                height = 15 * emote.pupil * (1 - 0.5 * max(0.0, emote.lid))
+                if emote.lid < 0:  # surprised: eyes fly wider
+                    height *= (1 - emote.lid * 0.4)
+                    width *= (1 - emote.lid * 0.2)
+                center = QPointF(eye.x(), eye.y() + 4.2 * max(0.0, emote.lid))  # droopy eyes sit lower
                 painter.setBrush(INK)
-                painter.drawEllipse(eye, 11, 15)
                 painter.setPen(Qt.NoPen)
+                painter.drawEllipse(center, width, height)
                 painter.setBrush(Qt.white)
-                painter.drawEllipse(eye + QPointF(-3, -6), 3.5, 3.5)
+                dot = 3.5 * emote.pupil
+                painter.drawEllipse(center + QPointF(-3, -6), dot, dot)
             painter.setPen(QPen(INK, 4, Qt.SolidLine, Qt.RoundCap))
-            tilt = -self._shown_mood * 9 + 2
-            painter.drawLine(QPointF(eye.x() - side * 12, eye.y() - 24 + tilt),
-                             QPointF(eye.x() + side * 13, eye.y() - 24 - tilt))
-        self._draw_mouth(painter, x + look * 0.6, y + 18)
+            tip = emote.brow_tilt * 10
+            raised = emote.brow_lift + (emote.smirk * 5 if side == 1 else -emote.smirk * 1.5)
+            brow_y = eye.y() - 24 - raised
+            painter.drawLine(QPointF(eye.x() - side * 12, brow_y + tip),
+                             QPointF(eye.x() + side * 13, brow_y - tip))
+        self._draw_mouth(painter, x + gaze * 0.6, y + 18, emote)
 
-    def _draw_mouth(self, painter: QPainter, x: float, y: float) -> None:
-        if self._mouth > 0.05:
+    def _draw_mouth(self, painter: QPainter, x: float, y: float, emote: Look) -> None:
+        if self._mouth > 0.05:  # talking: an animated open mouth, regardless of mood
             painter.setBrush(INK)
             painter.setPen(Qt.NoPen)
             height = 4 + self._mouth * 18
@@ -272,9 +364,17 @@ class Face(QWidget):
             painter.setBrush(QColor("#e4572e"))
             painter.drawEllipse(QPointF(x, y + height * 0.5), 6, height * 0.35)
             return
+        if emote.gape > 0.25:  # surprised: a round O
+            painter.setBrush(INK)
+            painter.setPen(Qt.NoPen)
+            radius = 4 + emote.gape * 6
+            painter.drawEllipse(QPointF(x, y + 2), radius * 0.85, radius)
+            return
+        painter.setPen(QPen(INK, 4, Qt.SolidLine, Qt.RoundCap))
         painter.setBrush(Qt.NoBrush)
-        curve = QPainterPath(QPointF(x - 13, y))
-        curve.quadTo(x, y + self._shown_mood * 14 + 1, x + 13, y - 2)
+        corner = emote.smirk * 5  # a one-sided lift for the smirk
+        curve = QPainterPath(QPointF(x - 13, y + corner))
+        curve.quadTo(x, y + emote.mouth * 14 + 1, x + 13, y - 2 - corner)
         painter.drawPath(curve)
 
     def _draw_bubble(self, painter: QPainter) -> None:
