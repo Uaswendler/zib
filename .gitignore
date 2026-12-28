@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+.coverage.*
+
+# Virtual environments (the real one lives with the install at C:\AI\zib)
+venv/
+.venv/
+
+# Zib runtime state (belongs with the install, not in source control)
+memory.json
+memory.*.broken-*.json
+reminders.json
+*.log
+stopped.flag
+zib.lock

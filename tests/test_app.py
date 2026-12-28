@@ -1,0 +1,281 @@
+import os
+import threading
+import time
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QAbstractNativeEventFilter
+from PySide6.QtWidgets import QApplication
+
+from zib import app as app_module
+from zib.ears import BLOCK, Ears
+
+
+class FakeEars:
+    def __init__(self, on_text, is_blocked, on_level, on_start, is_careful):
+        self.is_open = False
+
+    def start(self): ...
+    def close(self): ...
+
+    def set_open(self, is_open):
+        self.is_open = is_open
+
+
+class FakeVoice:
+    is_busy = is_muted = has_sounded = False
+    turn = 0
+
+    def __init__(self, on_sentence, on_level):
+        self.said = []
+
+    def start(self): ...
+
+    def say(self, text):
+        self.said.append(text)
+
+    def hush(self): ...
+    def close(self): ...
+
+
+class FakeHotkeys(QAbstractNativeEventFilter):
+    def __init__(self, hwnd):
+        super().__init__()
+        self.bound = {}
+
+    def add(self, combo, action):
+        self.bound[combo] = action
+        return True
+
+    def add_first(self, combos, action):
+        self.bound[combos[0]] = action
+        return combos[0]
+
+    def close(self):
+        self.bound = {}
+
+    def nativeEventFilter(self, event_type, message):
+        return False, 0
+
+
+@pytest.fixture
+def qt():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def make_zib(qt, tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "Ears", FakeEars)
+    monkeypatch.setattr(app_module, "Voice", FakeVoice)
+    monkeypatch.setattr(app_module, "Hotkeys", FakeHotkeys)
+    monkeypatch.setattr(app_module, "MEMORY_FILE", tmp_path / "m.json")
+    monkeypatch.setattr(app_module.server, "start", lambda: None)
+    monkeypatch.setattr(app_module.server, "unload_model", lambda: None)
+    monkeypatch.setattr(app_module.Mind, "start", lambda self: None)
+    return lambda: app_module.Zib(qt)
+
+
+def wait_until(qt, is_done):
+    deadline = time.monotonic() + 5
+    while not is_done() and time.monotonic() < deadline:
+        qt.processEvents()
+        time.sleep(0.01)
+    assert is_done()
+
+
+def test_microphone_turned_off_stays_off_after_a_nap(qt, make_zib):
+    zib = make_zib()
+    wait_until(qt, lambda: zib.ears.is_open)
+    zib._toggle_mic()
+    zib._toggle_nap()
+    zib._typed("wake up")
+    assert zib.face.state == "idle"
+    assert not zib.ears.is_open
+
+
+def test_nap_closes_the_microphone_and_waking_reopens_it(qt, make_zib):
+    zib = make_zib()
+    wait_until(qt, lambda: zib.ears.is_open)
+    zib._toggle_nap()
+    assert not zib.ears.is_open
+    zib._toggle_nap()
+    assert zib.ears.is_open
+
+
+def test_quitting_while_starting_still_stops_the_server(qt, make_zib, monkeypatch):
+    release, stopped, server = threading.Event(), [], object()
+
+    def slow_start():
+        release.wait(5)
+        return server
+
+    monkeypatch.setattr(app_module.server, "start", slow_start)
+    monkeypatch.setattr(app_module.server, "stop", stopped.append)
+    zib = make_zib()
+    zib.quit()
+    release.set()
+    wait_until(qt, lambda: stopped == [server])
+    qt.processEvents()
+    assert not zib.ears.is_open
+
+
+def test_speech_finished_after_the_microphone_closes_is_dropped(monkeypatch):
+    heard, started, release = [], threading.Event(), threading.Event()
+    ears = Ears(heard.append, lambda: False)
+    ears._stream = type("Stream", (), {"close": lambda self: None})()
+
+    def slow_transcribe(audio):
+        started.set()
+        release.wait(5)
+        return "secret"
+
+    monkeypatch.setattr(ears, "transcribe", slow_transcribe)
+    loud, quiet = np.full((BLOCK, 1), 0.1, np.float32), np.zeros((BLOCK, 1), np.float32)
+    for block in [quiet] * 15 + [loud] * 30 + [quiet] * 30:
+        ears._capture(block, 0, 0, 0)
+    ears._thread.start()
+    assert started.wait(5)
+    ears.set_open(False)
+    release.set()
+    ears._stop.set()
+    ears._thread.join(5)
+    assert heard == []
+
+
+@pytest.mark.parametrize("said,is_stopped", [("stop", True), ("Please stop!", True), ("Zib, stop it now", True), ("stop the music", False)])
+def test_stop_works_without_zibs_name_long_after_the_last_chat(qt, make_zib, monkeypatch, said, is_stopped):
+    zib = make_zib()
+    wait_until(qt, lambda: zib.ears.is_open)
+    monkeypatch.setattr(zib.mind, "seconds_since_chat", lambda: 9999)
+    stops = []
+    zib.claude.is_busy, zib.claude.kind = True, "screen"
+    monkeypatch.setattr(zib.claude, "stop", lambda: stops.append(1))
+    zib._heard(said)
+    assert bool(stops) is is_stopped
+
+
+def test_clicking_zib_or_napping_takes_the_mouse_back(qt, make_zib, monkeypatch):
+    zib = make_zib()
+    wait_until(qt, lambda: zib.ears.is_open)
+    stops = []
+    zib.claude.is_busy, zib.claude.kind = True, "screen"
+    monkeypatch.setattr(zib.claude, "stop", lambda: stops.append(1))
+    zib._poked()
+    zib._toggle_nap()
+    assert len(stops) == 2
+
+
+def run_ears(blocks, transcribe, **callbacks):
+    heard = []
+    ears = Ears(heard.append, lambda: False, **callbacks)
+    ears.transcribe = transcribe
+    for block in blocks:
+        ears._capture(block, 0, 0, 0)
+    ears._thread.start()
+    deadline = time.monotonic() + 5
+    while not ears._blocks.empty() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    ears.close()
+    ears._thread.join(5)
+    return heard
+
+
+LOUD, QUIET = np.full((BLOCK, 1), 0.1, np.float32), np.zeros((BLOCK, 1), np.float32)
+
+
+def test_yes_is_not_accepted_until_a_longer_pause():
+    blocks = [QUIET] * 15 + [LOUD] * 20 + [QUIET] * 16 + [LOUD] * 20 + [QUIET] * 40
+    texts = lambda: iter(["Yes.", "Yes. Actually no."])
+    careful, quick = texts(), texts()
+    assert run_ears(blocks, lambda audio: next(careful), is_careful=lambda: True) == ["Yes. Actually no."]
+    assert run_ears(blocks, lambda audio: next(quick))[0] == "Yes."
+
+
+def test_noise_that_cut_zib_off_tells_him_to_carry_on():
+    assert run_ears([QUIET] * 15 + [LOUD] * 20 + [QUIET] * 40, lambda audio: "", on_start=lambda: True) == [""]
+
+
+def _ready_zib(qt, make_zib):
+    zib = make_zib()
+    wait_until(qt, lambda: zib._is_ready)
+    if zib._game_timer:
+        zib._game_timer.stop()  # drive _check_gaming by hand in the test
+    return zib
+
+
+def test_auto_naps_when_a_game_fills_the_screen_then_wakes_after(qt, make_zib, monkeypatch):
+    zib = _ready_zib(qt, make_zib)
+    playing = [True]
+    monkeypatch.setattr(app_module.gaming, "game_in_front", lambda: playing[0])
+    for _ in range(app_module.GAME_POLLS_BEFORE_NAP):
+        zib._check_gaming()
+    assert zib.face.state == "nap" and not zib.ears.is_open
+    playing[0] = False
+    zib._check_gaming()
+    assert zib.face.state == "idle" and zib.ears.is_open
+
+
+def test_a_brief_flash_of_fullscreen_does_not_nap_him(qt, make_zib, monkeypatch):
+    zib = _ready_zib(qt, make_zib)
+    monkeypatch.setattr(app_module.gaming, "game_in_front", lambda: True)
+    zib._check_gaming()  # only one poll; threshold is higher
+    assert zib.face.state == "idle"
+
+
+def test_a_manual_nap_is_left_alone_when_a_game_ends(qt, make_zib, monkeypatch):
+    zib = _ready_zib(qt, make_zib)
+    monkeypatch.setattr(app_module.gaming, "game_in_front", lambda: False)
+    zib._nap_pressed()
+    assert zib.face.state == "nap"
+    zib._check_gaming()
+    assert zib.face.state == "nap"  # he didn't nap himself, so he won't wake himself
+
+
+def test_auto_nap_off_never_naps(qt, make_zib, monkeypatch):
+    zib = _ready_zib(qt, make_zib)
+    zib._auto_nap_games = False
+    monkeypatch.setattr(app_module.gaming, "game_in_front", lambda: True)
+    for _ in range(5):
+        zib._check_gaming()
+    assert zib.face.state == "idle"
+
+
+def test_talking_during_a_game_keeps_him_awake(qt, make_zib, monkeypatch):
+    zib = _ready_zib(qt, make_zib)
+    monkeypatch.setattr(app_module.gaming, "game_in_front", lambda: True)
+    for _ in range(app_module.GAME_POLLS_BEFORE_NAP):
+        zib._check_gaming()
+    assert zib.face.state == "nap"
+    zib._typed("hey you")  # user wants him mid-game
+    assert zib.face.state == "idle"
+    for _ in range(5):
+        zib._check_gaming()  # game still fullscreen, but he must not re-nap
+    assert zib.face.state == "idle"
+
+
+def test_screen_sight_toggle_flips_the_switch_and_the_indicator(qt, make_zib):
+    zib = _ready_zib(qt, make_zib)
+    assert not zib.screen.is_on and not zib.face.watches
+    zib._toggle_screen_sight()
+    assert zib.screen.is_on and zib.face.watches
+    zib._toggle_screen_sight()
+    assert not zib.screen.is_on and not zib.face.watches
+
+
+def test_summon_grabs_attention_and_reopens_the_mic(qt, make_zib):
+    zib = make_zib()
+    wait_until(qt, lambda: zib.ears.is_open)
+    zib._toggle_mic()
+    assert not zib.ears.is_open
+    zib._summon()
+    assert zib.ears.is_open  # summoning opens the mic so you can talk right away
+
+
+def test_the_summon_and_mute_hotkeys_are_registered(qt, make_zib):
+    zib = make_zib()
+    assert zib.hotkeys.bound["ctrl+alt+z"] == zib._summon
+    assert zib.hotkeys.bound["ctrl+alt+k"] == zib._toggle_mic
+    assert zib.summon_key == "ctrl+alt+z" and zib.mute_key == "ctrl+alt+k"

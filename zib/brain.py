@@ -1,0 +1,176 @@
+"""Talks to the local Ollama model."""
+import json
+import re
+import urllib.request
+from collections.abc import Iterator
+
+from zib.claude import Request
+from zib.memory import Memory
+from zib.persona import system_prompt
+
+OLLAMA_URL = "http://127.0.0.1:11434"
+MODEL = "qwen3.6:35b-a3b"
+KEEP_ALIVE = "60m"
+CONTEXT_TOKENS = 6144
+MAX_REPLY_TOKENS = 220
+MAX_ACTIONS = 3
+TIMEOUT_SECONDS = 300
+
+_SENTENCE = re.compile(r"(.+?[.!?…]+[\"')]*)\s+", re.S)
+_STAGE = re.compile(r"\*[^*]{0,80}\*|\([^)]{0,40}\)")
+_UNSPEAKABLE = re.compile(r"[^\w\s.,!?'\"$%&:;…\-–—/+]")
+
+_REQUEST = re.compile(r"\[\s*(ASK|CODE|DUET|SCREEN|DO|LOOK|READSCREEN|REMIND)\s*:\s*(.+?)\s*(?:\]|$)", re.I | re.S)
+
+# Prompts alone do not reliably stop these, so they are swapped out before anything is shown or spoken.
+_SLURS = re.compile(
+    r"\b(re+tard(s|ed)?|fag(s|got|gots|gy)?|nigg(a|er)(s|z)?|trann(y|ies)|spic(s)?|kike(s)?|chink(s)?|gook(s)?|wetback(s)?|"
+    r"dyke(s)?|coon(s)?|paki(s)?|towelhead(s)?|spa(z|stic)(s)?|cripple(s|d)?|mongoloid(s)?)\b", re.I)
+
+VISION_PROMPT = """You are looking through the user's webcam right now, this second. In character, react briefly to what you ACTUALLY see — them, their face, what they hold up, the room. One to three short spoken sentences. If it is too dark, blank or covered, say exactly that and nothing made up. Never claim to see something you cannot."""
+
+SCREEN_PROMPT = """You are looking at a screenshot of the user's computer screen right now, this second. In character, answer what they asked about what is ACTUALLY on the screen — read the text, name the windows or app, describe what is there. Be brief: one to three short spoken sentences. If what they mean is not on the screen, say so plainly. Never claim to see something that is not there."""
+
+NOTICE_PROMPT = """You are glancing at {seeing} on your own. The user did NOT ask you to look and did not just say anything — you are piping up unprompted, the way a blunt, foul-mouthed companion would. React to ONE thing you actually notice: a quip, a jab, a dry observation. Hard rules: at most two short spoken sentences; do NOT ask what they want or offer to help; do NOT narrate the whole scene like a report; do NOT mention that you looked or were told to. If there is genuinely nothing worth saying, reply with exactly SKIP and nothing else."""
+
+REFLECT = """Read this chat between USER and ZIB. Reply with JSON only.
+"facts": up to 3 short, lasting facts the USER stated about themselves (name, people, pets, work, projects, tastes, plans). Use only what USER said. Skip small talk, guesses, and secrets such as passwords or card numbers.
+"grudge": if USER insulted ZIB, a short note of it; otherwise "".
+"episode": one short past-tense sentence, from ZIB's point of view, recapping anything notable that happened in THIS chat — what the user did, worked on, felt, showed you, or asked for. Like a diary line. Empty string "" if it was just idle chatter worth nothing.
+Already known, do not repeat: """
+REFLECT_SCHEMA = {
+    "type": "object",
+    "properties": {"facts": {"type": "array", "items": {"type": "string"}},
+                   "grudge": {"type": "string"}, "episode": {"type": "string"}},
+    "required": ["facts", "grudge", "episode"],
+}
+
+
+def split_sentences(text: str) -> tuple[list[str], str]:
+    """Return finished sentences and the unfinished remainder."""
+    found = list(_SENTENCE.finditer(text))
+    return [match.group(1).strip() for match in found], text[found[-1].end():] if found else text
+
+
+def clean_for_speech(text: str) -> str:
+    plain = text.translate({0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"'})
+    return _SLURS.sub("dumbass", " ".join(_UNSPEAKABLE.sub("", _STAGE.sub(" ", plain)).split()))
+
+
+def parse_reflection(raw: str) -> tuple[list[str], str, str]:
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return [], "", ""
+    if not isinstance(data, dict):
+        return [], "", ""
+    facts, grudge, episode = data.get("facts"), data.get("grudge"), data.get("episode")
+    good_facts = [f for f in facts if isinstance(f, str)] if isinstance(facts, list) else []
+    return (good_facts,
+            grudge.strip() if isinstance(grudge, str) else "",
+            episode.strip() if isinstance(episode, str) else "")
+
+
+def _post(body: dict):
+    request = urllib.request.Request(
+        f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    return urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS)
+
+
+def _body(messages: list[dict], **extra) -> dict:
+    options = {"num_ctx": CONTEXT_TOKENS, "num_predict": MAX_REPLY_TOKENS, **extra.pop("options", {})}
+    return {"model": MODEL, "messages": messages, "think": False,
+            "keep_alive": KEEP_ALIVE, "options": options, **extra}
+
+
+def parse_requests(text: str) -> list[Request]:
+    """Up to three instant actions, or a single request for Claude."""
+    found = [Request(m.group(1).lower(), " ".join(m.group(2).split())) for m in _REQUEST.finditer(text)]
+    actions = [request for request in found if request.kind == "do"]
+    return actions[:MAX_ACTIONS] if actions else found[:1]
+
+
+def _messages(memory: Memory, history: tuple[dict, ...]) -> list[dict]:
+    return [{"role": "system", "content": system_prompt(memory)}, *history]
+
+
+def reply(memory: Memory, history: tuple[dict, ...]) -> Iterator[str | Request]:
+    """Yield the reply one sentence at a time so speech can start early.
+
+    A bracket at the end is a request for Claude; it is yielded, never spoken.
+    """
+    pending = ""
+    with _post(_body(_messages(memory, history), stream=True, options={"temperature": 0.9})) as response:
+        for line in response:
+            chunk = json.loads(line)
+            if "error" in chunk:
+                raise RuntimeError(chunk["error"])
+            spoken, bracket, rest = (pending + chunk["message"]["content"]).partition("[")
+            spoken, fence, _ = spoken.partition("```")
+            sentences, spoken = split_sentences(spoken)
+            pending = spoken + bracket + rest
+            if fence:  # it started reciting code aloud; that is a job for Claude Code
+                yield from (s for s in map(clean_for_speech, [*sentences, spoken]) if s)
+                yield Request("code", "")
+                return
+            yield from (s for s in map(clean_for_speech, sentences) if s)
+    spoken = clean_for_speech(pending.partition("[")[0])
+    if spoken:
+        yield spoken
+    yield from parse_requests(pending)
+
+
+def look(question: str, image_b64: str, memory: Memory) -> list[str]:
+    """Send one webcam frame to the LOCAL model, so it never leaves the PC."""
+    messages = [{"role": "system", "content": VISION_PROMPT},
+                {"role": "user", "content": question or "What do you see?", "images": [image_b64]}]
+    with _post(_body(messages, stream=False, options={"temperature": 0.7, "num_predict": 140})) as response:
+        data = json.load(response)
+    if "error" in data:
+        raise RuntimeError(data["error"])
+    sentences, tail = split_sentences(data["message"]["content"] + " ")
+    return [s for s in map(clean_for_speech, [*sentences, tail]) if s]
+
+
+def read_screen(question: str, image_b64: str, memory: Memory) -> list[str]:
+    """Send one screenshot to the LOCAL model, so what is on the screen never leaves the PC."""
+    messages = [{"role": "system", "content": SCREEN_PROMPT},
+                {"role": "user", "content": question or "What's on my screen?", "images": [image_b64]}]
+    with _post(_body(messages, stream=False, options={"temperature": 0.5, "num_predict": 180})) as response:
+        data = json.load(response)
+    if "error" in data:
+        raise RuntimeError(data["error"])
+    sentences, tail = split_sentences(data["message"]["content"] + " ")
+    return [s for s in map(clean_for_speech, [*sentences, tail]) if s]
+
+
+def notice(image_b64: str, memory: Memory, seeing: str) -> list[str]:
+    """An unprompted reaction to what Zib sees. Local model only. [] when there is nothing to say."""
+    messages = [{"role": "system", "content": NOTICE_PROMPT.format(seeing=seeing)},
+                {"role": "user", "content": "(React now, or SKIP.)", "images": [image_b64]}]
+    with _post(_body(messages, stream=False, options={"temperature": 0.85, "num_predict": 70})) as response:
+        data = json.load(response)
+    if "error" in data:
+        raise RuntimeError(data["error"])
+    text = data["message"]["content"].strip()
+    if text.upper().startswith("SKIP"):
+        return []
+    sentences, tail = split_sentences(text + " ")
+    return [s for s in map(clean_for_speech, [*sentences, tail]) if s]
+
+
+def warm(memory: Memory, history: tuple[dict, ...]) -> None:
+    """Have the model read the chat so far, so the next answer starts sooner."""
+    with _post(_body(_messages(memory, history), stream=False, options={"num_predict": 1})) as response:
+        response.read()
+
+
+def reflect(memory: Memory, history: tuple[dict, ...]) -> tuple[list[str], str]:
+    """Pick out what is worth remembering from recent chat."""
+    names = {"user": "USER", "assistant": "ZIB"}
+    chat = "\n".join(f"{names[m['role']]}: {m['content']}" for m in history)
+    messages = [{"role": "system", "content": REFLECT + json.dumps(memory.facts, ensure_ascii=False)},
+                {"role": "user", "content": chat}]
+    body = _body(messages, stream=False, format=REFLECT_SCHEMA, options={"temperature": 0, "num_predict": 250})
+    with _post(body) as response:
+        return parse_reflection(json.load(response)["message"]["content"])

@@ -1,0 +1,401 @@
+"""Connects Zib's body, ears, voice and mind."""
+import logging
+import sys
+import threading
+import time
+
+from PySide6.QtCore import QLockFile, QObject, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
+)
+
+from zib import gaming, server
+from zib.claude import Claude, Request, open_sign_in
+from zib.ears import Ears, is_for_zib
+from zib import brain
+from zib.eyes import Eyes
+from zib.screen import Screen
+from zib.hotkeys import Hotkeys
+from zib.face import Face
+from zib.hands import Hands
+from zib.mind import STOPPED_LINE, Mind, is_stop
+from zib.paths import HOME, LOCK_FILE, LOG_FILE, MEMORY_FILE, STOP_FLAG, WORKSHOP
+from zib.voice import Voice
+
+QUIT_WAIT_SECONDS = 20
+WAKE_WAIT_SECONDS = 90
+GAME_POLL_MS = 4000             # how often to check whether a full-screen game is up
+GAME_POLLS_BEFORE_NAP = 2       # wait this many checks (~8s) so a brief flash doesn't nap him
+CLAUDE_URL = "https://claude.ai"
+JOB_LABELS = {"ask": "asking Claude...", "code": "Claude Code is working...", "screen": "Claude has the mouse"}
+log = logging.getLogger(__name__)
+
+
+class Bridge(QObject):
+    """Carries messages from background threads to the window."""
+    said = Signal(str)
+    level = Signal(float)
+    hearing = Signal(float)
+    job = Signal(str)
+    duet = Signal(str)
+    mood = Signal(float)
+    state = Signal(str)
+    awake = Signal()
+    slept = Signal()
+    closed = Signal()
+
+
+class MemoryDialog(QDialog):
+    def __init__(self, memory, on_remove) -> None:
+        super().__init__()
+        self._on_remove = on_remove
+        self.setWindowTitle("What Zib remembers")
+        self.resize(460, 380)
+        self._list = QListWidget(selectionMode=QAbstractItemView.ExtendedSelection)
+        self._list.addItems([*memory.facts, *memory.grudges, *memory.episodes])
+        button = QPushButton("Forget selected", clicked=self._remove)
+        days = memory.days_known
+        bond = QLabel(f"You've spent {days} day{'s' if days != 1 else ''} together." if days
+                      else "You just met today.")
+        layout = QVBoxLayout(self)
+        for widget in (bond, QLabel("Select anything you want Zib to forget."), self._list, button):
+            layout.addWidget(widget)
+
+    def _remove(self) -> None:
+        chosen = self._list.selectedItems()
+        self._on_remove({item.text() for item in chosen})
+        for item in chosen:
+            self._list.takeItem(self._list.row(item))
+
+
+class Zib:
+    def __init__(self, app: QApplication) -> None:
+        self._app, self._server = app, None
+        self._is_ready = self._is_quitting = False
+        self._wants_mic = True  # changed only by the user, in the menu
+        self._auto_nap_games = True   # nap while a full-screen game is up, to free the graphics card
+        self._auto_napped = False     # True only when Zib napped himself, so he knows to wake himself
+        self._skip_autonap = False    # the user took manual control during a game; don't fight them
+        self._game_polls = 0
+        self._game_timer: QTimer | None = None
+        self.bridge, self.face, self.hands, self.eyes = Bridge(), Face(), Hands(), Eyes()
+        self.screen = Screen()
+        self.voice = Voice(self.bridge.said.emit, self.bridge.level.emit)
+        self.mind = Mind(MEMORY_FILE, self.voice, self.bridge.state.emit, self.bridge.mood.emit,
+                         start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
+                         act=self.hands.do, see=self.eyes.look, vision=brain.look,
+                         see_screen=self.screen.grab, read_screen=brain.read_screen,
+                         notice=brain.notice)
+        self.claude = Claude(self._claude_done)
+        self.ears = Ears(self._heard, self._is_talking, self.bridge.hearing.emit, self._kept_talking,
+                         lambda: self.mind.is_waiting_for_yes)
+        self._connect()
+        area = app.primaryScreen().availableGeometry()
+        self.face.move(area.right() - self.face.width() - 20, area.bottom() - self.face.height() - 10)
+        self.face.set_mood(self.mind.memory.mood)
+        self.face.show()
+        self.hotkeys = Hotkeys(int(self.face.winId()))
+        app.installNativeEventFilter(self.hotkeys)
+        # Register the first combo Windows will accept, so another app holding one doesn't block us.
+        self.summon_key = self.hotkeys.add_first(["ctrl+alt+z", "ctrl+alt+g", "ctrl+alt+q"], self._summon)
+        self.mute_key = self.hotkeys.add_first(["ctrl+alt+k", "ctrl+alt+j", "ctrl+alt+n", "ctrl+alt+m"],
+                                               self._toggle_mic)
+        log.info("hotkeys: summon=%s mute=%s", self.summon_key, self.mute_key)
+        self._waking = threading.Thread(target=self._wake, name="wake", daemon=True)
+        self._waking.start()
+
+    def _connect(self) -> None:
+        self.bridge.said.connect(self.face.say)
+        self.bridge.level.connect(self.face.set_level)
+        self.bridge.hearing.connect(self.face.set_hearing)
+        self.bridge.job.connect(lambda label: setattr(self.face, "job", label))
+        self.bridge.duet.connect(self._open_duet)
+        self.bridge.mood.connect(self.face.set_mood)
+        self.bridge.state.connect(self._set_state)
+        self.bridge.awake.connect(self._on_awake)
+        self.bridge.slept.connect(lambda: self.face.set_state("nap"))
+        self.bridge.closed.connect(self._app.quit)
+        self.face.typed.connect(self._typed)
+        self.face.poked.connect(self._poked)
+        self.face.menu_requested.connect(self._show_menu)
+
+    def _wake(self) -> None:
+        """Load everything. The brain loads during the greeting."""
+        problems: list[str] = []
+
+        def try_start(name: str, start) -> None:
+            try:
+                start()
+            except Exception:
+                log.exception("could not start %s", name)
+                problems.append(name)
+
+        senses = [threading.Thread(target=try_start, args=pair, daemon=True)
+                  for pair in (("voice", self.voice.start), ("ears", self.ears.start), ("hands", self.hands.load_apps))]
+        for thread in senses:
+            thread.start()
+        for thread in senses:
+            thread.join()  # the brain then fills whatever graphics memory is left
+        try:
+            self._server = server.start()
+        except Exception:
+            log.exception("could not start the brain")
+            problems.append("brain")
+        if self._is_quitting:
+            return
+        if problems:
+            self.bridge.said.emit(f"Something's broken: my {' and '.join(problems)}. Check zib.log.")
+        self.bridge.awake.emit()
+        if "brain" not in problems:
+            self.mind.greet()
+        self.mind.start()
+
+    def _start_claude(self, request: Request) -> bool:
+        is_started = self.claude.start(request)
+        if is_started:
+            self.bridge.job.emit(JOB_LABELS[request.kind])
+        return is_started
+
+    def _claude_done(self, request: Request, outcome: str | Exception) -> None:
+        self.bridge.job.emit("")
+        self.mind.claude_done(request, outcome)
+
+    def _stop_claude(self) -> bool:
+        """Stop Claude's job now. Returns False if there was none."""
+        if not self.claude.is_busy:
+            return False
+        self.claude.stop()
+        self.bridge.job.emit("")
+        self.voice.say(STOPPED_LINE)
+        return True
+
+    def _open_duet(self, task: str) -> None:
+        self._app.clipboard().setText(task)
+        QDesktopServices.openUrl(QUrl(CLAUDE_URL))
+
+    def _open_projects(self) -> None:
+        WORKSHOP.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(WORKSHOP)))
+
+    def _sign_in(self) -> None:
+        try:
+            open_sign_in()
+        except OSError:
+            log.exception("could not open the Claude sign-in")
+            self.face.say("I can't find Claude Code on this damn computer.")
+
+    def _set_state(self, state: str) -> None:
+        if self.face.state != "nap":
+            self.face.set_state(state)
+
+    def _on_awake(self) -> None:
+        if self._is_quitting:
+            return
+        self._is_ready = True
+        self.face.set_state("idle")
+        self._open_mic(self._wants_mic)
+        self._game_timer = QTimer(self.face)
+        self._game_timer.timeout.connect(self._check_gaming)
+        self._game_timer.start(GAME_POLL_MS)
+
+    def _open_mic(self, is_open: bool) -> None:
+        try:
+            self.ears.set_open(is_open)
+            self.face.is_deaf = not is_open
+        except Exception:
+            log.exception("could not open the microphone")
+            self.face.is_deaf = True
+            self.face.say("I can't hear you. Your microphone's busted. Type instead.")
+
+    def _is_talking(self) -> bool:
+        """True while the microphone would pick up Zib's own voice."""
+        if self.face.state in ("waking", "nap"):
+            return True
+        return self.voice.has_sounded and (self.voice.is_busy or self.face.state == "thinking")
+
+    def _kept_talking(self) -> bool:
+        """The user went on before Zib made a sound, so drop the early answer."""
+        if self.face.state != "thinking" and not self.voice.is_busy:
+            return False
+        self.voice.hush()
+        return True
+
+    def _heard(self, text: str) -> None:
+        if is_stop(text) and self._stop_claude():
+            return
+        if not text or is_for_zib(text, self.mind.seconds_since_chat()):
+            self.mind.hear(text)
+
+    def _poked(self) -> None:
+        self._skip_autonap = True  # the user wants him now, even mid-game
+        self.voice.hush()
+        if self.claude.kind == "screen":
+            self._stop_claude()
+        self.mind.pay_attention()
+
+    def _typed(self, text: str) -> None:
+        if not self._is_ready:
+            self.face.say("I'm still waking up. Hold your damn horses.")
+            return
+        if is_stop(text) and self._stop_claude():
+            return
+        self._skip_autonap = True  # the user is talking to him, even mid-game
+        if self.face.state == "nap":
+            self._auto_napped = False
+            self._toggle_nap()
+        self.voice.hush()
+        self.mind.hear(text)
+
+    def _check_gaming(self) -> None:
+        """Nap while a full-screen game is up; wake again when the user comes back."""
+        if not self._is_ready or self._is_quitting or not self._auto_nap_games:
+            return
+        try:
+            playing = gaming.game_in_front()
+        except Exception:
+            log.exception("could not check for a full-screen game")
+            return
+        if not playing:
+            self._game_polls = 0
+            self._skip_autonap = False
+            if self.face.state == "nap" and self._auto_napped:
+                self._auto_napped = False
+                self._toggle_nap()  # back to the desktop: wake the one he put to sleep
+            self._auto_napped = False
+            return
+        if self.face.state == "nap" or self._skip_autonap:
+            self._game_polls = 0
+            return
+        self._game_polls += 1
+        if self._game_polls >= GAME_POLLS_BEFORE_NAP:
+            self._game_polls = 0
+            self._auto_napped = True
+            self._toggle_nap()
+
+    def _nap_pressed(self) -> None:
+        """The menu Nap/Wake button: the user is taking manual control."""
+        self._skip_autonap = True
+        self._auto_napped = False
+        self._toggle_nap()
+
+    def _toggle_nap(self) -> None:
+        if self.face.state == "nap":
+            self.face.set_state("idle")
+            self._open_mic(self._wants_mic)
+            return
+        self.voice.hush()
+        if self.claude.kind == "screen":
+            self._stop_claude()  # never leave Claude on the mouse with nobody listening
+        self._open_mic(False)
+        self.face.set_state("nap")
+        self.mind.nap(self._unload)
+
+    def _unload(self) -> None:
+        try:
+            server.unload_model()
+        except Exception:
+            log.exception("could not free the graphics card")
+            self.bridge.said.emit("I couldn't let go of your graphics card. Check zib.log.")
+
+    def _toggle_mic(self) -> None:
+        self._wants_mic = self.face.is_deaf
+        self._open_mic(self._wants_mic)
+
+    def _summon(self) -> None:
+        """Global hotkey: grab Zib's attention from any app, so the next thing you say reaches him."""
+        self.mind.pay_attention()
+        if self._is_ready and self.face.is_deaf:
+            self._toggle_mic()  # open the mic so they can actually talk
+        self.face.raise_()
+        self.face.activateWindow()
+
+    def _toggle_voice(self) -> None:
+        self.voice.is_muted = not self.voice.is_muted
+
+    def _toggle_autonap(self) -> None:
+        self._auto_nap_games = not self._auto_nap_games
+        self._game_polls = 0
+
+    def _toggle_notice(self) -> None:
+        self.mind.notices = not self.mind.notices
+
+    def _toggle_sight(self) -> None:
+        self.eyes.is_on = not self.eyes.is_on
+        self.face.sees = self.eyes.is_on
+        self.face.say("Fine, I can see now. Comb your hair." if self.eyes.is_on else "Eyes off. Thank god.")
+
+    def _toggle_screen_sight(self) -> None:
+        self.screen.is_on = not self.screen.is_on
+        self.face.watches = self.screen.is_on
+        self.face.say("Alright, I can see your screen now. No judgment. Okay, some judgment."
+                      if self.screen.is_on else "Screen-sight off. Your secrets are safe.")
+
+    def _show_menu(self, position) -> None:
+        menu, is_napping = QMenu(), self.face.state == "nap"
+        if self._is_ready and not is_napping:
+            menu.addAction("Turn microphone on" if self.face.is_deaf else "Turn microphone off",
+                           self._toggle_mic)
+        menu.addAction("Turn voice on" if self.voice.is_muted else "Turn voice off", self._toggle_voice)
+        menu.addAction("Let Zib see (camera)" if not self.eyes.is_on else "Stop seeing (camera off)", self._toggle_sight)
+        menu.addAction("Let Zib see your screen" if not self.screen.is_on else "Stop seeing screen",
+                       self._toggle_screen_sight)
+        if self._is_ready:
+            menu.addAction("Wake up" if is_napping else "Nap (frees graphics card)", self._nap_pressed)
+            menu.addAction("What you remember...", lambda: MemoryDialog(self.mind.memory, self.mind.remove).exec())
+        auto = "on" if self._auto_nap_games else "off"
+        menu.addAction(f"Auto-nap while gaming ({auto})", self._toggle_autonap)
+        pipes = "on" if self.mind.notices else "off"
+        menu.addAction(f"Pipe up on his own ({pipes})", self._toggle_notice)
+        menu.addSeparator()
+        if self.claude.is_busy:
+            menu.addAction("Stop Claude", self._stop_claude)
+        menu.addAction("Sign in to Claude...", self._sign_in)
+        menu.addAction("Things Claude Code made", self._open_projects)
+        menu.addAction("Windows microphone settings", lambda: QDesktopServices.openUrl(QUrl("ms-settings:sound")))
+        menu.addSeparator()
+        menu.addAction("Quit", self.quit)
+        menu.exec(position)
+
+    def quit(self) -> None:
+        if self._is_quitting:
+            return
+        self._is_quitting = True
+        STOP_FLAG.touch()  # tell the watchdog this was on purpose, so it won't reopen Zib
+        self.hotkeys.close()
+        self.face.hide()
+        self.voice.hush()
+        self._open_mic(False)
+        threading.Thread(target=self._close, name="close").start()
+
+    def _close(self) -> None:
+        self.claude.close()
+        self._waking.join(WAKE_WAIT_SECONDS)  # so a half-started Ollama is not left behind
+        if self.mind.is_alive():
+            self.mind.finish()
+            self.mind.join(QUIT_WAIT_SECONDS)
+        self.ears.close()
+        self.voice.close()
+        if self._server:
+            server.stop(self._server)
+        elif self._is_ready:
+            self._unload()
+        self.bridge.closed.emit()
+
+
+def main() -> int:
+    HOME.mkdir(parents=True, exist_ok=True)
+    if sys.stderr is None:  # started without a console window
+        sys.stdout = sys.stderr = open(HOME / "console.log", "w", encoding="utf-8")
+    logging.basicConfig(filename=LOG_FILE, filemode="w", level=logging.INFO, encoding="utf-8",
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    lock = QLockFile(str(LOCK_FILE))
+    if not lock.tryLock(100):
+        QMessageBox.information(None, "Zib", "Zib is already running.")
+        return 1
+    zib = Zib(app)
+    started = time.monotonic()
+    zib.bridge.awake.connect(lambda: log.info("awake after %.1fs", time.monotonic() - started))
+    return app.exec()
