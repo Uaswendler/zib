@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from zib import gaming, server
+from zib import gaming, security, server
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import Ears, is_for_zib
 from zib import brain
@@ -82,11 +82,12 @@ class Zib:
         self.bridge, self.face, self.hands, self.eyes = Bridge(), Face(), Hands(), Eyes()
         self.screen = Screen()
         self.voice = Voice(self.bridge.said.emit, self.bridge.level.emit)
+        self._watchguard, self._intrusion = security.Watchguard(), security.Intrusion()
         self.mind = Mind(MEMORY_FILE, self.voice, self.bridge.state.emit, self.bridge.mood.emit,
                          start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
                          act=self.hands.do, see=self.eyes.look, vision=brain.look,
                          see_screen=self.screen.grab, read_screen=brain.read_screen,
-                         notice=brain.notice)
+                         notice=brain.notice, guard_scan=self._guard_scan)
         self.claude = Claude(self._claude_done)
         self.ears = Ears(self._heard, self._is_talking, self.bridge.hearing.emit, self._kept_talking,
                          lambda: self.mind.is_waiting_for_yes)
@@ -320,6 +321,15 @@ class Zib:
     def _toggle_notice(self) -> None:
         self.mind.notices = not self.mind.notices
 
+    def _guard_scan(self) -> list[str]:
+        """One security sweep for the background watch: new ports/processes, then new drives/accounts."""
+        return self._watchguard.scan() + self._intrusion.scan()
+
+    def _toggle_guards(self) -> None:
+        self.mind.guards = not self.mind.guards
+        self.face.say("Fine, I'm watching your back again." if self.mind.guards
+                      else "Guard's down. Don't come crying when something creeps in.")
+
     def _toggle_sight(self) -> None:
         self.eyes.is_on = not self.eyes.is_on
         self.face.sees = self.eyes.is_on
@@ -347,6 +357,8 @@ class Zib:
         menu.addAction(f"Auto-nap while gaming ({auto})", self._toggle_autonap)
         pipes = "on" if self.mind.notices else "off"
         menu.addAction(f"Pipe up on his own ({pipes})", self._toggle_notice)
+        guard = "on" if self.mind.guards else "off"
+        menu.addAction(f"Watch for threats ({guard})", self._toggle_guards)
         menu.addSeparator()
         if self.claude.is_busy:
             menu.addAction("Stop Claude", self._stop_claude)

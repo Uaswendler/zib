@@ -4,6 +4,7 @@ import time
 import pytest
 
 from zib import mind as mind_module
+from zib import security as sec
 from zib.claude import NotSignedIn, Request
 from zib.hands import CannotDo
 from zib.memory import Memory, add_grudge, load, save
@@ -495,3 +496,48 @@ def test_a_conversation_on_a_new_day_deepens_the_bond(tmp_path):
     mind._do_hear("hey")
     assert mind.memory.days_known == 4
     assert mind.memory.first_seen > 0
+
+
+def test_security_phrase_triggers_a_checkup(tmp_path):
+    calls = []
+
+    def fake_checkup():
+        calls.append(True)
+        return (sec.Check("Firewall", "warn", "Firewall is OFF."),)
+
+    mind, voice, _ = make(tmp_path, checkup=fake_checkup)
+    mind.hear("am i safe?")
+    finish(mind)
+    assert calls == [True]
+    assert mind_module.CHECKING_LINE in voice.said
+
+
+def test_ordinary_talk_does_not_trigger_a_checkup(tmp_path):
+    calls = []
+    mind, voice, _ = make(tmp_path, checkup=lambda: calls.append(True) or ())
+    mind.hear("tell me a joke")
+    finish(mind)
+    assert calls == []
+    assert mind_module.CHECKING_LINE not in voice.said
+
+
+def test_guard_tick_speaks_alerts_when_due(tmp_path):
+    mind, voice, _ = make(tmp_path, guard_scan=lambda: ["A USB drive just got plugged in: foo."])
+    mind._last_guard -= mind_module.GUARD_POLL + 1
+    mind._guard_tick()
+    assert any("USB" in s for s in voice.said)
+
+
+def test_guard_tick_is_silent_when_the_guard_is_off(tmp_path):
+    mind, voice, _ = make(tmp_path, guard_scan=lambda: ["alert!"])
+    mind.guards = False
+    mind._last_guard -= mind_module.GUARD_POLL + 1
+    mind._guard_tick()
+    assert voice.said == []
+
+
+def test_guard_tick_waits_for_the_poll_interval(tmp_path):
+    hits = []
+    mind, _, _ = make(tmp_path, guard_scan=lambda: hits.append(1) or [])
+    mind._guard_tick()  # just built: _last_guard is ~now, so it is too soon to sweep
+    assert hits == []

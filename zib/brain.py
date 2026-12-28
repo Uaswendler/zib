@@ -20,7 +20,7 @@ _SENTENCE = re.compile(r"(.+?[.!?…]+[\"')]*)\s+", re.S)
 _STAGE = re.compile(r"\*[^*]{0,80}\*|\([^)]{0,40}\)")
 _UNSPEAKABLE = re.compile(r"[^\w\s.,!?'\"$%&:;…\-–—/+]")
 
-_REQUEST = re.compile(r"\[\s*(ASK|CODE|DUET|SCREEN|DO|LOOK|READSCREEN|REMIND)\s*:\s*(.+?)\s*(?:\]|$)", re.I | re.S)
+_REQUEST = re.compile(r"\[\s*(ASK|CODE|DUET|SCREEN|DO|LOOK|READSCREEN|REMIND|SECURITY)\s*:\s*(.+?)\s*(?:\]|$)", re.I | re.S)
 
 # Prompts alone do not reliably stop these, so they are swapped out before anything is shown or spoken.
 _SLURS = re.compile(
