@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from zib import brain, memory as store, mood, reminders as rem, security as sec
+from zib import brain, clipboard, memory as store, mood, reminders as rem, security as sec
 from zib.claude import CommandWindowOpened, LimitReached, NotSignedIn, Request, ScreenControlMissing
 from zib.eyes import CannotSee
 from zib.screen import CannotSeeScreen
@@ -67,6 +67,13 @@ SCREEN_LOOKING_LINE = "hang on, let me look at your screen..."
 NO_TIME_LINE = "When? You didn't give me an actual time, genius."
 CHECKING_LINE = "hang on, let me sweep your system..."
 CHECKUP_BROKE_LINE = "Tried to check your security and the whole thing choked. Figures."
+CLIP_EMPTY_LINE = "Your clipboard's empty, genius. Copy something first."
+CLIP_BROKE_LINE = "I grabbed your clipboard but my brain tripped over it. Try again."
+# What the user says that actually points at their clipboard, so Zib only ever reads it on request.
+_CLIP = re.compile(
+    r"\b(clipboard|(what|what'?s) did i (just )?(copy|grab)|what did i copy|(this|that|it) i (just )?copied|"
+    r"(define|translate|spell|unscramble|summari[sz]e|explain) (this|that|it)\b|"
+    r"what does (this|that) (word|text|mean)|paste(d)?\b)", re.I)
 # What the user says that actually points at their security, so a sweep is never unasked-for.
 _SECURITY = re.compile(
     r"\b(security|am i (safe|protected|secure|hacked)|is (my|this|the) (pc|computer|system|machine|laptop) "
@@ -146,6 +153,8 @@ class Mind(threading.Thread):
                  notice: Callable[[str, store.Memory, str], list[str]] = lambda image, memory, seeing: [],
                  checkup: Callable[[], tuple[sec.Check, ...]] = sec.checkup,
                  guard_scan: Callable[[], list[str]] = lambda: [],
+                 clip: Callable[[str, str, store.Memory], list[str]] = brain.clip,
+                 read_clipboard: Callable[[], str] = clipboard.read_text,
                  reminders_path: Path | None = None) -> None:
         super().__init__(name="mind", daemon=True)
         self._path, self._voice = path, voice
@@ -156,6 +165,7 @@ class Mind(threading.Thread):
         self._see_screen, self._read_screen = see_screen, read_screen
         self._notice_fn = notice
         self._checkup, self._guard_scan = checkup, guard_scan
+        self._clip, self._read_clipboard = clip, read_clipboard
         self.notices = True  # pipe up unprompted about what he sees (only when a sense is on)
         self.guards = True  # watch the system for threats in the background and warn out loud
         self._last_notice = time.monotonic()
@@ -285,6 +295,8 @@ class Mind(threading.Thread):
         requests = self._drop_unasked(requests, text)
         if not requests and _ASK_CLAUDE.search(text):
             requests = [Request("ask", text)]
+        elif not requests and _CLIP.search(text):
+            requests = [Request("clip", text)]  # they asked about what they copied; read it
         elif not requests and _SECURITY.search(text):
             requests = [Request("security", text)]  # a safety ask the model fumbled; sweep anyway
         elif not requests and _SCREEN_JOB.search(text):
@@ -317,6 +329,8 @@ class Mind(threading.Thread):
             self._set_reminder(request.text)
         elif request.kind == "security":
             self._do_checkup(user_text)
+        elif request.kind == "clip":
+            self._do_clip(request.text, user_text)
         elif request.kind == "do":
             if not names_target(request.text, user_text):
                 self._voice.say(VAGUE_LINE)
@@ -375,6 +389,23 @@ class Mind(threading.Thread):
             self._voice.say("I looked at your screen but my brain couldn't make sense of it.")
             return
         for sentence in sentences or ["Your screen's just a blur to me right now."]:
+            self._voice.say(sentence)
+
+    def _do_clip(self, question: str, user_text: str) -> None:
+        if not _CLIP.search(user_text):
+            log.info("ignored a clipboard read the user did not ask for")
+            return
+        content = clipboard.tidy(self._read_clipboard())
+        if not content:
+            self._voice.say(CLIP_EMPTY_LINE)
+            return
+        try:
+            sentences = self._clip(question, content, self.memory)
+        except Exception:
+            log.exception("clipboard read failed")
+            self._voice.say(CLIP_BROKE_LINE)
+            return
+        for sentence in sentences or ["That's just gibberish to me. Copy something that makes sense."]:
             self._voice.say(sentence)
 
     def _do_checkup(self, user_text: str) -> None:

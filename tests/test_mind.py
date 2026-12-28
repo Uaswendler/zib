@@ -541,3 +541,36 @@ def test_guard_tick_waits_for_the_poll_interval(tmp_path):
     mind, _, _ = make(tmp_path, guard_scan=lambda: hits.append(1) or [])
     mind._guard_tick()  # just built: _last_guard is ~now, so it is too soon to sweep
     assert hits == []
+
+
+def test_asking_about_a_copied_word_reads_the_clipboard(tmp_path):
+    reads = []
+
+    def fake_clipboard():
+        reads.append(True)
+        return "gato"
+
+    mind, voice, _ = make(tmp_path, read_clipboard=fake_clipboard,
+                          clip=lambda q, c, m: [f"It means cat, dumbass. ({c})"])
+    mind.hear("what does this word mean")
+    finish(mind)
+    assert reads == [True]
+    assert any("cat" in s and "gato" in s for s in voice.said)
+
+
+def test_empty_clipboard_gets_a_rude_line_and_no_model_call(tmp_path):
+    calls = []
+    mind, voice, _ = make(tmp_path, read_clipboard=lambda: "",
+                          clip=lambda q, c, m: calls.append(True) or ["nope"])
+    mind.hear("what did i just copy")
+    finish(mind)
+    assert calls == []
+    assert mind_module.CLIP_EMPTY_LINE in voice.said
+
+
+def test_ordinary_talk_never_touches_the_clipboard(tmp_path):
+    reads = []
+    mind, voice, _ = make(tmp_path, read_clipboard=lambda: reads.append(True) or "secret")
+    mind.hear("tell me something funny")
+    finish(mind)
+    assert reads == []
