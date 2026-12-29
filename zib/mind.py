@@ -93,6 +93,9 @@ def parked_line(errand: gate.ParkedErrand) -> str:
     steps = f"{count} step{'s' if count != 1 else ''}"
     if errand.reason == "committed":
         target = errand.pending.target if errand.pending else "the final button"
+        if errand.pending and errand.pending.kind == "fill":
+            return (f"I got as far as '{target or 'a blank field'}' and stopped. I don't type private shit. "
+                    f"{steps} done, parked for you to finish.")
         return (f"Okay, I set it all up and stopped dead at '{target}' — that's the part that actually commits. "
                 f"{steps} done, parked for you. Click that one yourself; I'm not pulling that trigger alone.")
     if errand.reason == "blocked":
@@ -510,7 +513,7 @@ class Mind(threading.Thread):
             log.exception("web errand loop failed")
             self._voice.say(ERRAND_BROKE_LINE)
             return
-        if errand.pending is not None:
+        if errand.reason == "committed":  # only a real commit is worth parking for approval
             try:
                 errands.save_parked(self._path.parent, errand)  # memory.json lives in ZIB_HOME
             except Exception:

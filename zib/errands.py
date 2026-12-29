@@ -6,9 +6,11 @@ through the SAFE/COMMIT gate, and PARKS the moment anything would commit — it 
 submits, sends, or logs in on its own. See docs/specs/browser-errands.md.
 """
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -16,6 +18,7 @@ from zib import browser, gate
 
 MAX_STEPS = 12          # how many actions the loop may take before it parks as "ran out"
 OBSERVE_CHARS = 2000    # how much page text the model sees each step
+log = logging.getLogger(__name__)
 
 # A full URL wins; otherwise a bare domain (reddit.com, en.wikipedia.org/wiki/X) that we make https.
 _URL = re.compile(r"https?://[^\s<>\"']+", re.I)
@@ -45,6 +48,21 @@ def _host(url: str) -> str:
     return (urlparse(url).hostname or "").lower()
 
 
+def _is_on_site(url: str, allowed: set[str]) -> bool:
+    """True when `url` is on an allowed host or a subdomain of one (www. is ignored)."""
+    host = _host(url)
+    sites = {site.removeprefix("www.") for site in allowed}
+    return any(host == site or host.endswith("." + site) for site in sites if site)
+
+
+def _bind(action: gate.Action, elements) -> gate.Action | None:
+    """The action with every fact the gate judges taken from the live control, never from the model."""
+    live = next((e for e in elements if e.ref == action.ref), None)
+    if live is None:
+        return None
+    return replace(action, target=live.name, href=live.href, hints=live.hints, submits=live.submits)
+
+
 def _describe(action: gate.Action) -> str:
     """A short, human line for the step log / parked record."""
     if action.kind == "fill":
@@ -64,46 +82,144 @@ def run_errand(task: str, url: str, *, session, propose: Callable[[str, dict, tu
     """
     allowed = allowed_hosts or {_host(url)}
     steps: list[str] = []
+    done: list[gate.Action] = []  # the SAFE actions actually run, kept for replay in Phase 3
+
+    def park(pending: gate.Action | None, reason: str) -> gate.ParkedErrand:
+        return gate.ParkedErrand(task, url, tuple(steps), pending, reason, tuple(done))
+
     session.open(url)
     for _ in range(max_steps):
+        if not _is_on_site(session.url, allowed):
+            return park(None, "blocked")  # a redirect or a click took us off the site
+        elements = session.elements()
         observation = {
             "url": session.url,
             "text": browser.tidy_page(session.read(), OBSERVE_CHARS),
-            "elements": [e._asdict() for e in session.elements()],
+            "elements": [e._asdict() for e in elements],
         }
         action = propose(task, observation, tuple(steps))
         if action.kind == "done":
-            return gate.ParkedErrand(task, url, tuple(steps), None, "done")
+            return park(None, "done")
         if action.kind == "give_up":
-            return gate.ParkedErrand(task, url, tuple(steps), None, "stuck")
+            return park(None, "stuck")
+        action = _bind(action, elements) if action.kind in ("click", "fill") else None
+        if action is None:
+            return park(None, "stuck")  # an unknown action, or a control that isn't there
         if classify(action) == gate.COMMIT:
-            return gate.ParkedErrand(task, url, tuple(steps), action, "committed")
-        if action.kind == "click" and action.href and _host(action.href) and _host(action.href) not in allowed:
-            return gate.ParkedErrand(task, url, tuple(steps), action, "blocked")  # off-allowlist navigation
+            return park(replace(action, value=""), "committed")  # never keep what it wanted to type
+        if action.kind == "click" and _host(action.href) and not _is_on_site(action.href, allowed):
+            return park(action, "blocked")  # off-allowlist navigation
         try:
             if action.kind == "click":
                 session.click(action.ref)
-            elif action.kind == "fill":
-                session.fill(action.ref, action.value)
             else:
-                return gate.ParkedErrand(task, url, tuple(steps), None, "stuck")  # unknown action kind
+                session.fill(action.ref, action.value)
         except Exception:
-            return gate.ParkedErrand(task, url, tuple(steps), None, "stuck")
+            log.exception("could not %s", _describe(action))
+            return park(None, "stuck")
         steps.append(_describe(action))
-    return gate.ParkedErrand(task, url, tuple(steps), None, "budget")
+        done.append(action)
+    return park(None, "budget")
+
+
+def _action_dict(action: gate.Action) -> dict:
+    return {"kind": action.kind, "ref": action.ref, "target": action.target,
+            "value": action.value, "href": action.href}
+
+
+def _action_from(data: dict) -> gate.Action:
+    return gate.Action(kind=data.get("kind", ""), ref=data.get("ref", ""), target=data.get("target", ""),
+                       value=data.get("value", ""), href=data.get("href", ""))
 
 
 def _as_dict(errand: gate.ParkedErrand) -> dict:
-    pending = errand.pending
     return {"task": errand.task, "url": errand.url, "steps": list(errand.steps), "reason": errand.reason,
-            "pending": None if pending is None else
-            {"kind": pending.kind, "target": pending.target, "value": pending.value, "href": pending.href}}
+            "pending": None if errand.pending is None else _action_dict(errand.pending),
+            "actions": [_action_dict(a) for a in errand.actions]}
+
+
+def _from_dict(data: dict, errand_id: str) -> gate.ParkedErrand:
+    pending = data.get("pending")
+    return gate.ParkedErrand(
+        data.get("task", ""), data.get("url", ""), tuple(data.get("steps", ())),
+        _action_from(pending) if pending else None, data.get("reason", "done"),
+        tuple(_action_from(a) for a in data.get("actions", ())), errand_id)
 
 
 def save_parked(home: Path, errand: gate.ParkedErrand) -> Path:
-    """Persist a parked errand under <home>/errands/ for the review surface (Phase 3)."""
+    """Persist a parked errand under <home>/errands/ for the review surface."""
     folder = home / "errands"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{int(time.time() * 1000)}.json"
     path.write_text(json.dumps(_as_dict(errand), ensure_ascii=False, indent=2), encoding="utf-8")
     return path
+
+
+def load_parked(home: Path) -> list[gate.ParkedErrand]:
+    """Every parked errand waiting for a human, oldest first. Each carries its id."""
+    folder = home / "errands"
+    if not folder.is_dir():
+        return []
+    out: list[gate.ParkedErrand] = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            out.append(_from_dict(json.loads(path.read_text(encoding="utf-8")), path.stem))
+        except (ValueError, OSError):
+            log.warning("skipped an unreadable parked errand: %s", path.name)
+    return out
+
+
+def discard_parked(home: Path, errand_id: str) -> bool:
+    """Delete one parked errand by id. Refuses anything that isn't a plain id (no path tricks)."""
+    if not errand_id or "/" in errand_id or "\\" in errand_id or "." in errand_id:
+        return False
+    try:
+        (home / "errands" / f"{errand_id}.json").unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _find_live(session, action: gate.Action, *, must_be_only: bool) -> gate.Action:
+    """The recorded control as it is on the page NOW, matched by its exact name."""
+    named = [e for e in session.elements() if e.name.strip().lower() == action.target.strip().lower()]
+    if len(named) > 1 and not must_be_only:
+        named = [e for e in named if e.ref == action.ref]  # same name AND same place as last time
+    if len(named) != 1:
+        raise browser.CannotBrowse(f'I can\'t tell which button is "{action.target}" anymore. The page changed. '
+                                   "Do this one yourself.")
+    return _bind(replace(action, ref=named[0].ref), named)
+
+
+def stage_errand(parked: gate.ParkedErrand, *, session, finish: bool = False,
+                 on_commit: Callable[[], None] = lambda: None) -> None:
+    """Reopen the page and redo the recorded SAFE steps, so a human can finish.
+
+    When `finish`, also press the ONE button the user approved. `on_commit` runs just before that
+    press; if it raises, nothing is pressed. Every control goes back through the gate as it is now.
+    """
+    if finish and (parked.pending is None or parked.pending.kind != "click"):
+        raise browser.CannotBrowse("That one needs you to type something private. Finish it yourself.")
+    allowed = {_host(parked.url)}
+
+    def stay_on_site(url: str) -> None:
+        if not _is_on_site(url, allowed):
+            raise browser.CannotBrowse("It sent me off to some other site, so I stopped.")
+
+    session.open(parked.url)
+    for recorded in parked.actions:
+        stay_on_site(session.url)
+        live = _find_live(session, recorded, must_be_only=False)
+        if gate.classify(live) == gate.COMMIT:
+            raise browser.CannotBrowse(f'"{live.target}" does something else now, so I stopped.')
+        if live.kind == "fill":
+            session.fill(live.ref, live.value)
+        else:
+            stay_on_site(live.href or session.url)
+            session.click(live.ref)
+    stay_on_site(session.url)
+    if finish:
+        live = _find_live(session, parked.pending, must_be_only=True)
+        stay_on_site(live.href or session.url)
+        on_commit()
+        session.click(live.ref)

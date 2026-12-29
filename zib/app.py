@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from zib import gaming, security, server
+from zib import browser, errands, gaming, security, server
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import Ears, is_for_zib
 from zib import brain
@@ -67,6 +67,60 @@ class MemoryDialog(QDialog):
         self._on_remove({item.text() for item in chosen})
         for item in chosen:
             self._list.takeItem(self._list.row(item))
+
+
+class ParkedErrandsDialog(QDialog):
+    """Review errands Zib set up and parked before the final commit. Finish, approve, or discard."""
+
+    def __init__(self, parked, on_finish, on_discard) -> None:
+        super().__init__()
+        self._parked = list(parked)
+        self._on_finish, self._on_discard = on_finish, on_discard
+        self.setWindowTitle("Parked errands")
+        self.resize(560, 420)
+        self._list = QListWidget()
+        for errand in self._parked:
+            target = errand.pending.target if errand.pending else "the final button"
+            did = "; ".join(errand.steps) or "nothing yet"
+            self._list.addItem(f"{errand.task}\n    site: {errand.url}\n    did: {did}\n    waiting on: {target}")
+        finish_myself = QPushButton("Let me finish it", clicked=lambda: self._finish(False))
+        self._approve = QPushButton("Approve & finish (Zib clicks the last button)", clicked=lambda: self._finish(True))
+        discard = QPushButton("Discard", clicked=self._discard)
+        self._list.currentRowChanged.connect(self._row_changed)
+        self._row_changed()
+        if self._parked:
+            self._list.setCurrentRow(0)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Zib set these up and stopped before anything that commits. "
+                                "He never types passwords or card numbers."))
+        layout.addWidget(self._list)
+        for button in (finish_myself, self._approve, discard):
+            layout.addWidget(button)
+
+    def _row_changed(self, _row: int = -1) -> None:
+        """Zib can only press a button for you; anything that needs typing is yours."""
+        errand = self._selected()
+        self._approve.setEnabled(bool(errand and errand.pending and errand.pending.kind == "click"))
+
+    def _selected(self):
+        row = self._list.currentRow()
+        return self._parked[row] if 0 <= row < len(self._parked) else None
+
+    def _finish(self, commit: bool) -> None:
+        errand = self._selected()
+        if errand is not None:
+            self._on_finish(errand, commit)
+            self.accept()
+
+    def _discard(self) -> None:
+        errand = self._selected()
+        if errand is None:
+            return
+        self._on_discard(errand.id)
+        row = self._list.currentRow()
+        del self._parked[row]  # first, so the row-changed signal sees the list as it now is
+        self._list.takeItem(row)
+        self._row_changed()
 
 
 class Zib:
@@ -335,6 +389,41 @@ class Zib:
         self.face.say("Fine, I'll read web pages for you again." if self.mind.browsing
                       else "No more web reading. Your loss.")
 
+    def _show_parked(self) -> None:
+        ParkedErrandsDialog(errands.load_parked(HOME), self._finish_errand,
+                            lambda errand_id: errands.discard_parked(HOME, errand_id)).exec()
+
+    def _finish_errand(self, parked, commit: bool) -> None:
+        """Reopen a parked errand in a VISIBLE browser; on approve, Zib clicks the one commit control,
+        otherwise he hands it over for the user to finish. Runs off the UI thread."""
+        pressed = threading.Event()
+
+        def claim() -> None:
+            """One approval is one press: drop the record first, so a failure can't lead to a second order."""
+            if not errands.discard_parked(HOME, parked.id):
+                raise browser.CannotBrowse("That errand's already been dealt with.")
+            pressed.set()
+
+        def work() -> None:
+            try:
+                with browser.Session(headless=False) as session:
+                    errands.stage_errand(parked, session=session, finish=commit, on_commit=claim)
+                    self.bridge.said.emit(
+                        "Done — I clicked it. Look it over, then close the window."
+                        if commit else "It's all set up. You click the last button, then close the window.")
+                    session.wait_until_closed()
+                if not commit:
+                    errands.discard_parked(HOME, parked.id)
+            except browser.CannotBrowse as problem:
+                self.bridge.said.emit(str(problem))
+            except Exception:
+                log.exception("could not finish the parked errand")
+                self.bridge.said.emit(
+                    "I went for that button and lost track of it. Check the site before you try again."
+                    if pressed.is_set() else "I tried to pick that errand back up and it fell apart. Figures.")
+
+        threading.Thread(target=work, name="errand-finish", daemon=True).start()
+
     def _toggle_sight(self) -> None:
         self.eyes.is_on = not self.eyes.is_on
         self.face.sees = self.eyes.is_on
@@ -366,6 +455,9 @@ class Zib:
         menu.addAction(f"Watch for threats ({guard})", self._toggle_guards)
         web = "on" if self.mind.browsing else "off"
         menu.addAction(f"Read web pages ({web})", self._toggle_browsing)
+        parked = errands.load_parked(HOME)
+        if parked:
+            menu.addAction(f"Parked errands ({len(parked)})...", self._show_parked)
         menu.addSeparator()
         if self.claude.is_busy:
             menu.addAction("Stop Claude", self._stop_claude)

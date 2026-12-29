@@ -24,6 +24,8 @@ class Action:
     target: str = ""    # the control's real visible name/label — what the gate classifies and logs
     value: str = ""     # for "fill": the text to type
     href: str = ""      # for "click" on a link: where it leads, for the domain allowlist
+    hints: str = ""     # everything else the page says about the control: type, autocomplete, id, title
+    submits: bool = False  # pressing it submits a form
 
 
 @dataclass(frozen=True)
@@ -33,39 +35,56 @@ class ParkedErrand:
     steps: tuple[str, ...] = ()
     pending: Action | None = None   # the one COMMIT action waiting for a human, if any
     reason: str = "done"            # done | committed | budget | blocked | stuck
+    actions: tuple[Action, ...] = ()  # the SAFE steps actually run, so Phase 3 can replay them
+    id: str = ""                      # the parked file's id, set when loaded back
 
 
 # Controls that commit something — money, account state, or sending data. Never clicked alone.
 _COMMIT_CLICK = re.compile(
-    r"\b(buy|purchase|pay|pay now|payment|checkout|check ?out|place (the )?order|order now|"
-    r"complete (the )?(order|purchase|checkout)|proceed to (checkout|payment)|continue to (checkout|payment)|"
-    r"submit|send|post|publish|confirm|place (a )?bid|\bbid\b|book( now)?|reserve|"
-    r"sign ?in|log ?in|sign ?up|register|create account|continue with (google|apple|facebook|microsoft|email)|"
-    r"agree|i agree|accept|i accept|consent|subscribe|start (free )?trial|upgrade|donate|"
-    r"unsubscribe|opt ?out|delete|remove account|close account|transfer|withdraw|apply now|"
-    r"add payment|save card|save payment)\b", re.I)
+    r"\b(buy|purchase|pay|payment|check ?out|place (\w+ )?order|(pre|re) ?order|order (now|pickup|delivery|online)|"
+    r"(complete|finish|finali[sz]e) (\w+ )?(order|purchase|checkout|booking|payment|reservation)|"
+    r"submit|send|post|publish|confirm|bid|book|reserve|rsvp|redeem|"
+    r"sign ?in|log ?in|sign ?up|register|enroll|join|create (an |my |your )?account|"
+    r"continue with (google|apple|facebook|microsoft|email)|"
+    r"agree|accept|consent|subscribe|start (\w+ )?trial|upgrade|donate|"
+    r"unsubscribe|opt ?out|delete|deactivate|(remove|close|cancel) (\w+ )?(account|order|subscription|membership)|"
+    r"transfer|withdraw|apply now|save (card|payment))\b|^\W*order\W*$", re.I)
 
-# Field labels Zib must never type into — credentials and financial / identity data.
+# A form's submit button is a commit unless its name is plainly one of these.
+_SAFE_SUBMIT = re.compile(
+    r"^\W*(search|find|filter|apply filters?|sort|update (cart|bag|basket|quantity)|"
+    r"add (.{0,40} )?to (my |your |the )?(cart|bag|basket|trolley))\b", re.I)
+
+# What marks a field Zib must never type into — credentials and financial / identity data.
 _SENSITIVE_FIELD = re.compile(
-    r"\b(password|passcode|pass ?phrase|\bpin\b|otp|one.?time|2fa|mfa|verification code|security code|"
-    r"card number|credit card|debit card|cardholder|\bcvv\b|\bcvc\b|\bcsc\b|expiry|expiration|"
-    r"ssn|social security|tax id|passport|licen[cs]e number|routing|account number|iban|sort code)\b", re.I)
+    r"passw(or)?d|passcode|pass ?phrase|cvv|cvc|"
+    r"\b(pass|pwd|pw|pin|otp|one ?time|2fa|mfa|verification code|security code|csc|"
+    r"card ?(number|num|no|holder)|(credit|debit) ?card|cc|cc ?(num|number|name|exp|csc)|expiry|expiration|"
+    r"ssn|social security|tax id|passport|licen[cs]e number|routing|account ?(number|num|no)|iban|sort code)\b", re.I)
+_WORD_BREAK = re.compile(r"[\s_\-]+|(?<=[a-z])(?=[A-Z])")
+
+
+def _words(text: str) -> str:
+    """Split identifiers like cc-number, user_pw and cardNumber into words the patterns can see."""
+    return _WORD_BREAK.sub(" ", text or "").strip()
 
 
 def is_sensitive_field(label: str) -> bool:
     """True for a field that holds a credential, card, or identity number — never to be typed."""
-    return bool(_SENSITIVE_FIELD.search(label or ""))
+    return bool(_SENSITIVE_FIELD.search(_words(label)))
 
 
 def classify(action: Action) -> str:
     """SAFE to run autonomously, or COMMIT (stop and park). Unknown or unnamed → COMMIT (fail safe)."""
     if action.kind in ("done", "give_up"):
         return SAFE  # control flow only; touches nothing on the page
+    name = _words(action.target)
+    if action.kind not in ("click", "fill") or not name:
+        return COMMIT  # unknown action, or can't tell what the control is
     if action.kind == "fill":
-        return COMMIT if is_sensitive_field(action.target) else SAFE
-    if action.kind == "click":
-        name = (action.target or "").strip()
-        if not name:
-            return COMMIT  # can't tell what the control does → don't click it
-        return COMMIT if _COMMIT_CLICK.search(name) else SAFE
-    return COMMIT  # unknown action kind
+        return COMMIT if is_sensitive_field(f"{name} {action.hints}") else SAFE
+    if _COMMIT_CLICK.search(name) or _COMMIT_CLICK.search(_words(action.hints)):
+        return COMMIT
+    if action.submits and not _SAFE_SUBMIT.search(name):
+        return COMMIT
+    return SAFE

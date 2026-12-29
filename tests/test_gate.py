@@ -54,3 +54,29 @@ def test_is_sensitive_field():
     assert is_sensitive_field("Card number")
     assert not is_sensitive_field("Email address")
     assert not is_sensitive_field("")
+
+
+def test_a_private_field_is_caught_by_its_markings_when_its_label_says_nothing():
+    for name, hints in [("user_pw", ""), ("Enter it here", "password"), ("cc-num", ""), ("Number", "text cc-number"),
+                        ("cardNumber", ""), ("Code", "text one-time-code"), ("userpassword", "")]:
+        assert classify(Action("fill", target=name, hints=hints, value="x")) == COMMIT, (name, hints)
+
+
+def test_an_unlabelled_field_is_parked():
+    assert tier("fill", "", "x") == COMMIT
+
+
+def test_common_checkout_wordings_are_parked():
+    for name in ["Place your order", "Complete my booking", "Pre-order", "Order", "Join now", "Cancel my subscription"]:
+        assert tier("click", name) == COMMIT, name
+
+
+def test_a_form_submit_is_parked_unless_plainly_harmless():
+    for name in ["Continue", "Go", "Next", "OK"]:
+        assert classify(Action("click", target=name, submits=True)) == COMMIT, name
+    for name in ["Search", "Add to cart", "Add 2 items to your bag", "Update cart"]:
+        assert classify(Action("click", target=name, submits=True)) == SAFE, name
+
+
+def test_a_harmless_label_cannot_hide_a_committing_button():
+    assert classify(Action("click", target="Add to cart", hints="Buy now")) == COMMIT

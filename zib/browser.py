@@ -5,6 +5,7 @@ PUBLIC web page the user points him at and reads it. He does not log in, click t
 submit, or buy anything — that is the safety gate of a later phase. Playwright is imported
 lazily inside the live fetch, so the app runs fine until a page is actually requested.
 """
+import logging
 from collections.abc import Callable
 from typing import NamedTuple
 from urllib.parse import urlparse
@@ -12,6 +13,8 @@ from urllib.parse import urlparse
 MAX_PAGE_CHARS = 6000  # keep a page comfortably inside the model's context window
 NAV_TIMEOUT_MS = 20000
 ACTION_TIMEOUT_MS = 10000
+SETTLE_MS = 500
+log = logging.getLogger(__name__)
 
 
 class CannotBrowse(Exception):
@@ -77,10 +80,12 @@ class Element(NamedTuple):
     name: str   # the visible label / text — what the gate classifies
     href: str = ""
     kind: str = ""  # an <input>'s type, e.g. text, search, password
+    hints: str = ""  # the control's other markings (type, autocomplete, id, title...), for the gate
+    submits: bool = False  # pressing it submits a form
 
 
 # Collect visible, interactive elements and tag each with a fresh ref. No side effects; read-only DOM.
-_COLLECT_JS = """() => {
+_COLLECT_JS = r"""() => {
   const out = [];
   const nodes = document.querySelectorAll('a,button,input,textarea,select,[role=button],[onclick]');
   let i = 0;
@@ -88,12 +93,22 @@ _COLLECT_JS = """() => {
     const r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) continue;
     el.setAttribute('data-zib-ref', String(i));
-    const name = (el.getAttribute('aria-label') || el.innerText || el.value ||
-                  el.getAttribute('placeholder') || el.getAttribute('name') ||
-                  el.getAttribute('title') || el.getAttribute('alt') || '').trim().slice(0, 120);
+    const at = (key) => el.getAttribute(key) || '';
+    const type = (el.type || at('type') || '').toLowerCase();
+    const isButton = !['TEXTAREA', 'SELECT'].includes(el.tagName) &&
+                     (el.tagName !== 'INPUT' || ['submit', 'button', 'image', 'reset'].includes(type));
+    const label = Array.from(el.labels || []).map(l => l.innerText).join(' ');
+    // A field is named by its label, never by what is typed in it.
+    const name = (isButton ? at('aria-label') || el.innerText || el.value || at('title') || at('alt')
+                           : at('aria-label') || label || at('placeholder') || at('name') || at('title')
+                 ).toString().trim().replace(/\s+/g, ' ').slice(0, 120);
+    const hints = (isButton ? [el.innerText, el.value, at('title'), at('alt')]
+                            : [type, at('autocomplete'), at('name'), el.id, at('placeholder'), label, at('title')]
+                  ).filter(Boolean).join(' ').slice(0, 400);
     out.push({ref: String(i), role: (el.getAttribute('role') || el.tagName).toLowerCase(), name: name,
               href: el.tagName === 'A' ? (el.href || '') : '',
-              kind: (el.getAttribute('type') || '').toLowerCase()});
+              kind: at('type').toLowerCase(), hints: hints,
+              submits: ['submit', 'image'].includes(type) && !!el.form});
     i++;
   }
   return out;
@@ -148,16 +163,30 @@ class Session:
 
     def elements(self) -> list[Element]:
         raw = self._page.evaluate(_COLLECT_JS)
-        return [Element(ref=e["ref"], role=e["role"], name=e["name"], href=e["href"], kind=e["kind"]) for e in raw]
+        return [Element(**e) for e in raw]
 
     def read(self) -> str:
         return self._page.evaluate("() => (document.body && document.body.innerText) || ''") or ""
 
     def click(self, ref: str) -> None:
         self._page.click(f'[data-zib-ref="{ref}"]', timeout=self._timeout)
+        try:  # let any page load it caused get going, so the next look isn't at a half-gone page
+            self._page.wait_for_timeout(SETTLE_MS)
+            self._page.wait_for_load_state("domcontentloaded", timeout=self._timeout)
+        except Exception:
+            log.info("the page did not settle after a click", exc_info=True)
 
     def fill(self, ref: str, value: str) -> None:
         self._page.fill(f'[data-zib-ref="{ref}"]', value, timeout=self._timeout)
 
     def screenshot(self) -> bytes:
         return self._page.screenshot()
+
+    def wait_until_closed(self, poll_ms: int = 500) -> None:
+        """Block until the human closes the window. Waits through Playwright, because a plain sleep
+        would stop it from ever hearing that the window closed."""
+        while self._browser.is_connected() and self._page.context.pages:
+            try:
+                self._page.context.pages[0].wait_for_timeout(poll_ms)
+            except Exception:  # that tab closed mid-wait; the loop checks whether any are left
+                log.debug("a tab closed while waiting", exc_info=True)
