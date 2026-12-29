@@ -94,7 +94,7 @@ def known_folder(name: str) -> str:
         return os.path.join(os.path.expanduser("~"), name.capitalize())
 
 
-def _is_remote(path: str) -> bool:
+def is_remote(path: str) -> bool:
     """True for a network path, however it is spelled. Opening one can send Windows sign-in details to it."""
     path = os.path.normpath(path)
     if path.startswith("\\\\"):
@@ -119,7 +119,7 @@ def _path_target(raw: str) -> Target:
         raw = raw.partition('"')[0]
     while True:
         candidate = raw.strip(" \t\r\n'?!,;").rstrip(".")
-        if not candidate or _is_remote(candidate):
+        if not candidate or is_remote(candidate):
             return Target("missing")
         if os.path.exists(candidate):
             return Target("path", os.path.normpath(candidate))
@@ -196,21 +196,21 @@ _OUTCOMES = {2: "handled", 3: "handled", 4: "handled", 6: "handled", 5: "allowed
              102: "failed", 103: "failed", 104: "failed", 105: "failed", 107: "failed"}
 
 
-def _plain(text: str) -> str:
+def plain(text: str) -> str:
     return " ".join(re.sub(r"[^\w .:/()+-]", " ", str(text or "")).split())[:MAX_NAME]
 
 
 def _file_name(resources) -> str:
     first = resources if isinstance(resources, str) else (resources or [""])[0]
     path = str(first).partition(":_")[2] or str(first)
-    return _plain(ntpath.basename(path.partition("->")[0]))
+    return plain(ntpath.basename(path.partition("->")[0]))
 
 
 def parse_detections(raw) -> tuple[Detection, ...] | None:
     """Defender's history, or None if it could not be read (which is not the same as empty)."""
     if raw is None:
         return None
-    return tuple(Detection(str(item.get("DetectionID")), _plain(item.get("ThreatName")) or "something nasty",
+    return tuple(Detection(str(item.get("DetectionID")), plain(item.get("ThreatName")) or "something nasty",
                            _file_name(item.get("Resources")), _OUTCOMES.get(item.get("ThreatStatusID"), "active"))
                  for item in (raw if isinstance(raw, list) else [raw]))
 
@@ -283,7 +283,7 @@ def scan_lines(code: int | None, output: str, before: tuple[Detection, ...] | No
     printed = re.findall(r"^\s*Threat\s*:\s*(\S.*)$", output, re.M)
     count = max(len(recorded), len(printed))
     if count:
-        name = recorded[0].name if recorded else _plain(printed[0])
+        name = recorded[0].name if recorded else plain(printed[0])
         first = f"Scan's done. Defender found {count} threat{'s' if count > 1 else ''}, including {name}."
         is_settled = code == 0 and all(d.outcome == "handled" for d in recorded)
         return [first, "It says it dealt with it." if is_settled else f"It's not all dealt with. {CHECK_IT}"]

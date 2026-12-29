@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from zib import antivirus, browser, errands, gaming, security, server
+from zib import antivirus, browser, errands, firewall, gaming, security, server
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import Ears, is_for_zib
 from zib import brain
@@ -142,7 +142,8 @@ class Zib:
                          start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
                          act=self.hands.do, see=self.eyes.look, vision=brain.look,
                          see_screen=self.screen.grab, read_screen=brain.read_screen,
-                         notice=brain.notice, guard_scan=self._guard_scan, start_scan=self._scanner.start)
+                         notice=brain.notice, guard_scan=self._guard_scan, start_scan=self._scanner.start,
+                         wall=firewall.Firewall())
         self.claude = Claude(self._claude_done)
         self.ears = Ears(self._heard, self._is_talking, self.bridge.hearing.emit, self._kept_talking,
                          lambda: self.mind.is_waiting_for_yes)

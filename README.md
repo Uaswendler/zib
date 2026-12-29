@@ -43,7 +43,7 @@ His face shows real, distinct emotions — driven by his mood and what's happeni
 - 💬 **Pipes up on his own** — unprompted, in-character reactions to what he sees (only through a sense you've turned on).
 - 💛 **Bonds over time** — a relationship that genuinely deepens across real calendar days, from guarded stranger to gruffly attached.
 - 🛸 **Has a life** — when ignored, the window ambles around your desktop, then hops back when you return.
-- 🛡️ **Guards your PC** — defensive-only security: on-demand checkups (antivirus, firewall, updates, RDP…), virus scans run by Microsoft Defender ("scan my PC", "scan my downloads"), and a background watch for threats Defender finds, new open ports, USB drives and accounts. He *warns*; he never attacks or changes settings.
+- 🛡️ **Guards your PC** — defensive-only security: on-demand checkups (antivirus, firewall, updates, RDP…), virus scans run by Microsoft Defender ("scan my PC", "scan my downloads"), firewall blocks ("block Steam from the internet", after your yes and Windows' own prompt), and a background watch for threats Defender finds, new open ports, USB drives and accounts. He never attacks, turns protection off, opens a port, or undoes a block he didn't make.
 - 📋 **Clipboard sidekick** — "what does this mean?", "translate this" — he reads what you copied and answers (locally).
 - 🌐 **Runs web errands** — point him at a link and he reads it for you, or sets things up: searches, fills a cart, then stops before anything that buys, sends or logs in. You press the last button, or approve that one press. He's built not to type passwords or card numbers.
 - 😤 **Expressive face** — the emotions above.

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from zib import antivirus, brain, browser, clipboard, errands, gate, memory as store, mood, reminders as rem, security as sec
+from zib import antivirus, brain, browser, clipboard, errands, firewall, gate, memory as store, mood, reminders as rem, security as sec
 from zib.claude import CommandWindowOpened, LimitReached, NotSignedIn, Request, ScreenControlMissing
 from zib.eyes import CannotSee
 from zib.screen import CannotSeeScreen
@@ -193,6 +193,7 @@ class Mind(threading.Thread):
                  guard_scan: Callable[[], list[str]] = lambda: [],
                  start_scan: Callable[[antivirus.Target, Callable[[list[str]], None]], bool] = lambda target, done: False,
                  in_background: Callable[[Callable[[], None]], None] = antivirus.in_background,
+                 wall: firewall.Firewall | None = None,
                  clip: Callable[[str, str, store.Memory], list[str]] = brain.clip,
                  read_clipboard: Callable[[], str] = clipboard.read_text,
                  read_web: Callable[[str], tuple[str, str]] = browser.read_page,
@@ -210,6 +211,7 @@ class Mind(threading.Thread):
         self._see_screen, self._read_screen = see_screen, read_screen
         self._notice_fn = notice
         self._checkup, self._guard_scan, self._start_scan = checkup, guard_scan, start_scan
+        self._wall = wall
         self._clip, self._read_clipboard = clip, read_clipboard
         self._read_web, self._web_errand = read_web, web_errand
         self._run_errand, self._errand_step, self._open_session = run_errand, errand_step, open_session
@@ -223,7 +225,7 @@ class Mind(threading.Thread):
         self._offered_at = self._carry_at = 0.0
         self._carry = ""  # something the user was still saying when Zib began to answer
         self._was_cut = False
-        self._offered: Request | None = None
+        self._offered: Request | firewall.Job | None = None
         self._held_results: tuple = ()
         self._inbox: queue.Queue = queue.Queue()
         self._history: tuple[dict, ...] = ()
@@ -328,10 +330,17 @@ class Mind(threading.Thread):
         if time.monotonic() - self._offered_at > OFFER_SECONDS:
             offered = None
         if offered and _YES.fullmatch(text):
-            self._send_to_claude(offered)
+            if isinstance(offered, firewall.Job):
+                self._change_wall(offered)
+            else:
+                self._send_to_claude(offered)
             return
         if offered and re.match(r"\W*(no|nah|nope|never ?mind|cancel)\b", text, re.I):
             self._voice.say(CANCEL_LINE)
+            return
+        answer = self._wall.handle(text) if self._wall else None
+        if answer:  # settled without the model, so it can't claim something is blocked when it isn't
+            self._do_wall(answer)
             return
         forget_count = self._forget_count
         requests = self._respond({"role": "user", "content": with_mood(text, self.memory.mood)})
@@ -557,12 +566,28 @@ class Mind(threading.Thread):
             self._voice.say(antivirus.BUSY_LINE)
 
     def _do_scanned(self, lines: list[str]) -> None:
+        self._report(lines, "(The Microsoft Defender scan just ended.)", antivirus.memory_note(lines))
+
+    def _report(self, lines: list[str], event: str, note: str) -> None:
+        """Say fixed lines, and leave a note so the model answers later questions from the real result."""
         for line in lines:
             self._voice.say(line)
-        self._history = trim((  # so "what did you find?" is answered from the real result
-            *self._history, {"role": "user", "content": "(The Microsoft Defender scan just ended.)"},
-            {"role": "assistant", "content": antivirus.memory_note(lines)}))
+        self._history = trim((*self._history, {"role": "user", "content": event}, {"role": "assistant", "content": note}))
         self._last_chat = time.monotonic()
+
+    def _do_wall(self, answer: firewall.Reply) -> None:
+        if answer.start:
+            self._change_wall(answer.start)
+            return
+        self._offered, self._offered_at = answer.offer, time.monotonic()
+        self._report([answer.line], "(They asked about blocking a program.)", "I answered that from the firewall itself.")
+
+    def _change_wall(self, job: firewall.Job) -> None:
+        is_started = self._wall.start(job, lambda lines: self._inbox.put(("walled", lines)))
+        self._voice.say(firewall.ASKING_LINE if is_started else firewall.BUSY_LINE)
+
+    def _do_walled(self, lines: list[str]) -> None:
+        self._report(lines, "(The firewall change just ended.)", firewall.memory_note(lines))
 
     def _guard_tick(self) -> None:
         """Background security watch: threats, new ports, drives or accounts, spoken straight out (no model)."""

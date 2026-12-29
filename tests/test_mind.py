@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from zib import antivirus, browser, gate
+from zib import antivirus, browser, firewall, gate
 from zib import mind as mind_module
 from zib import security as sec
 from zib.claude import NotSignedIn, Request
@@ -750,3 +750,47 @@ def test_reading_a_page_does_not_trigger_the_prep_loop(tmp_path):
     mind.hear("read https://example.com and tell me what it says")
     finish(mind)
     assert ran == []  # a plain read never enters the prep loop
+
+
+class FakeWall:
+    def __init__(self, reply, starts=True):
+        self.reply, self.starts, self.jobs = reply, starts, []
+
+    def handle(self, text):
+        return self.reply if "steam" in text else None
+
+    def start(self, job, done):
+        self.jobs.append((job, done))
+        return self.starts
+
+
+def test_blocking_waits_for_a_yes_and_skips_the_model(tmp_path):
+    thoughts, job = [], firewall.Job("block", ("steam.exe",))
+    wall = FakeWall(firewall.Reply("Block steam.exe? Say yes.", offer=job))
+    mind, voice, _ = make(tmp_path, think=lambda memory, history: thoughts.append(1) or iter(["Done, blocked."]), wall=wall)
+    mind._do_hear("block steam from the internet")
+    assert voice.said == ["Block steam.exe? Say yes."] and not wall.jobs and not thoughts and mind.is_waiting_for_yes
+    mind._do_hear("yes")
+    assert wall.jobs[0][0] == job and voice.said[-1] == firewall.ASKING_LINE
+    wall.jobs[0][1](["Steam's blocked."])
+    finish(mind)
+    assert "Steam's blocked." in voice.said
+
+
+def test_no_or_silence_means_no_block(tmp_path):
+    wall = FakeWall(firewall.Reply("Block it?", offer=firewall.Job("block", ("steam.exe",))))
+    mind, _, _ = make(tmp_path, wall=wall)
+    mind._do_hear("block steam from the internet")
+    mind._do_hear("no")
+    mind._do_hear("yes")
+    mind._do_hear("block steam from the internet")
+    mind._offered_at -= mind_module.OFFER_SECONDS + 1
+    mind._do_hear("yes")
+    assert wall.jobs == []
+
+
+def test_unblocking_starts_at_once_and_admits_when_busy(tmp_path):
+    wall = FakeWall(firewall.Reply("", start=firewall.Job("unblock", ("steam.exe",), ("r",))), starts=False)
+    mind, voice, _ = make(tmp_path, wall=wall)
+    mind._do_hear("unblock steam")
+    assert len(wall.jobs) == 1 and voice.said == [firewall.BUSY_LINE]
