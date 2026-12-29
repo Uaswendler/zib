@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from zib import browser
 from zib import mind as mind_module
 from zib import security as sec
 from zib.claude import NotSignedIn, Request
@@ -574,3 +575,51 @@ def test_ordinary_talk_never_touches_the_clipboard(tmp_path):
     mind.hear("tell me something funny")
     finish(mind)
     assert reads == []
+
+
+def test_pointing_at_a_web_link_reads_the_page(tmp_path):
+    reads = []
+    mind, voice, _ = make(tmp_path, read_web=lambda url: reads.append(url) or ("Example", "the cat sat on the mat"),
+                          web_errand=lambda q, c, m: ["It's about a cat, genius."])
+    mind.hear("read https://example.com for me")
+    finish(mind)
+    assert reads == ["https://example.com"]
+    assert mind_module.ERRAND_WORKING_LINE in voice.said
+    assert any("cat" in s for s in voice.said)
+
+
+def test_web_errand_without_a_link_nags_for_one(tmp_path):
+    calls = []
+    mind, voice, _ = make(tmp_path, read_web=lambda url: calls.append(url) or ("", ""))
+    mind.hear("go read that website")
+    finish(mind)
+    assert calls == []
+    assert mind_module.ERRAND_NO_URL_LINE in voice.said
+
+
+def test_web_reading_can_be_switched_off(tmp_path):
+    calls = []
+    mind, voice, _ = make(tmp_path, read_web=lambda url: calls.append(url) or ("", "x"))
+    mind.browsing = False
+    mind.hear("read https://example.com")
+    finish(mind)
+    assert calls == []
+    assert mind_module.ERRAND_OFF_LINE in voice.said
+
+
+def test_ordinary_talk_never_browses(tmp_path):
+    calls = []
+    mind, voice, _ = make(tmp_path, read_web=lambda url: calls.append(url) or ("", "x"))
+    mind.hear("tell me a joke")
+    finish(mind)
+    assert calls == []
+
+
+def test_a_failed_page_load_is_spoken(tmp_path):
+    def boom(url):
+        raise browser.CannotBrowse("Couldn't load that page.")
+
+    mind, voice, _ = make(tmp_path, read_web=boom)
+    mind.hear("check https://example.com")
+    finish(mind)
+    assert "Couldn't load that page." in voice.said

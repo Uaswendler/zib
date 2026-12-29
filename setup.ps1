@@ -39,6 +39,7 @@ if (-not (Test-Path (Join-Path $appVenv "Scripts\python.exe"))) { python -m venv
 $appPy = Join-Path $appVenv "Scripts\python.exe"
 & $appPy -m pip install --upgrade pip
 & $appPy -m pip install -r (Join-Path $repo "requirements.txt")
+& $appPy -m playwright install chromium   # the browser Zib uses to read web pages for you
 
 # --- text-to-speech venv (torch lives here, apart from the app) ----------------------------------
 Say "Setting up the Kokoro text-to-speech environment at $KokoroHome"

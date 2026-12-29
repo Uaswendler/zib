@@ -38,6 +38,7 @@ def test_parse_reflection_ignores_bad_shapes():
 def test_request_brackets_are_read_and_plain_text_is_not():
     assert parse_requests("Ugh. [ASK: Who won the game?]") == [Request("ask", "Who won the game?")]
     assert parse_requests("[code: build a\n site") == [Request("code", "build a site")]
+    assert parse_requests("Fine. [ERRAND: the price on that page]") == [Request("errand", "the price on that page")]
     assert parse_requests("just talking [sigh]") == []
 
 

@@ -45,6 +45,7 @@ His face shows real, distinct emotions — driven by his mood and what's happeni
 - 🛸 **Has a life** — when ignored, the window ambles around your desktop, then hops back when you return.
 - 🛡️ **Guards your PC** — defensive-only security: on-demand checkups (antivirus, firewall, updates, RDP…) and a background watch for new open ports, USB drives and accounts. He *warns*; he never attacks or changes settings.
 - 📋 **Clipboard sidekick** — "what does this mean?", "translate this" — he reads what you copied and answers (locally).
+- 🌐 **Reads the web** — point him at a link and he opens the page and tells you what it says. Read-only: he never logs in, buys, or submits anything.
 - 😤 **Expressive face** — the emotions above.
 - 🧰 **Can act** — open apps and sites, control volume/media, and (optionally) hand harder jobs to Claude Code.
 - 💤 **Stays out of the way** — auto-naps to free your GPU when you launch a full-screen game, wakes when you're back.

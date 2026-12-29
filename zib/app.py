@@ -330,6 +330,11 @@ class Zib:
         self.face.say("Fine, I'm watching your back again." if self.mind.guards
                       else "Guard's down. Don't come crying when something creeps in.")
 
+    def _toggle_browsing(self) -> None:
+        self.mind.browsing = not self.mind.browsing
+        self.face.say("Fine, I'll read web pages for you again." if self.mind.browsing
+                      else "No more web reading. Your loss.")
+
     def _toggle_sight(self) -> None:
         self.eyes.is_on = not self.eyes.is_on
         self.face.sees = self.eyes.is_on
@@ -359,6 +364,8 @@ class Zib:
         menu.addAction(f"Pipe up on his own ({pipes})", self._toggle_notice)
         guard = "on" if self.mind.guards else "off"
         menu.addAction(f"Watch for threats ({guard})", self._toggle_guards)
+        web = "on" if self.mind.browsing else "off"
+        menu.addAction(f"Read web pages ({web})", self._toggle_browsing)
         menu.addSeparator()
         if self.claude.is_busy:
             menu.addAction("Stop Claude", self._stop_claude)

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from zib import brain, clipboard, memory as store, mood, reminders as rem, security as sec
+from zib import brain, browser, clipboard, errands, memory as store, mood, reminders as rem, security as sec
 from zib.claude import CommandWindowOpened, LimitReached, NotSignedIn, Request, ScreenControlMissing
 from zib.eyes import CannotSee
 from zib.screen import CannotSeeScreen
@@ -74,6 +74,17 @@ _CLIP = re.compile(
     r"\b(clipboard|(what|what'?s) did i (just )?(copy|grab)|what did i copy|(this|that|it) i (just )?copied|"
     r"(define|translate|spell|unscramble|summari[sz]e|explain) (this|that|it)\b|"
     r"what does (this|that) (word|text|mean)|paste(d)?\b)", re.I)
+ERRAND_WORKING_LINE = "hang on, let me go read that page..."
+ERRAND_NO_URL_LINE = "Give me an actual link to read, genius. For a plain web search, tell me to ask Claude."
+ERRAND_OFF_LINE = "You switched off my web reading. Turn it back on if you want me snooping pages."
+ERRAND_EMPTY_LINE = "That page gave me nothing to read. Blank, or it blocked me. Dead end."
+ERRAND_BROKE_LINE = "I opened that page but my brain tripped over it. Try again."
+# What the user says that actually points at a web page to read, so Zib only ever fetches on request.
+_ERRAND = re.compile(
+    r"https?://\S+"
+    r"|\b(www\.\S+|[a-z0-9-]+\.(com|org|net|io|dev|gov|edu|co|ai|app|xyz|info|news|tv|me|us|uk|ca|de|fr|jp)\b\S*)"
+    r"|\b(open|read|check|pull up|look up|look at|go to|fetch|visit|summari[sz]e)\b[^.?!]*\b(page|site|web ?site|link|url)\b",
+    re.I)
 # What the user says that actually points at their security, so a sweep is never unasked-for.
 _SECURITY = re.compile(
     r"\b(security|am i (safe|protected|secure|hacked)|is (my|this|the) (pc|computer|system|machine|laptop) "
@@ -155,6 +166,8 @@ class Mind(threading.Thread):
                  guard_scan: Callable[[], list[str]] = lambda: [],
                  clip: Callable[[str, str, store.Memory], list[str]] = brain.clip,
                  read_clipboard: Callable[[], str] = clipboard.read_text,
+                 read_web: Callable[[str], tuple[str, str]] = browser.read_page,
+                 web_errand: Callable[[str, str, store.Memory], list[str]] = brain.errand,
                  reminders_path: Path | None = None) -> None:
         super().__init__(name="mind", daemon=True)
         self._path, self._voice = path, voice
@@ -166,8 +179,10 @@ class Mind(threading.Thread):
         self._notice_fn = notice
         self._checkup, self._guard_scan = checkup, guard_scan
         self._clip, self._read_clipboard = clip, read_clipboard
+        self._read_web, self._web_errand = read_web, web_errand
         self.notices = True  # pipe up unprompted about what he sees (only when a sense is on)
         self.guards = True  # watch the system for threats in the background and warn out loud
+        self.browsing = True  # may fetch and read a web page the user points him at (read-only)
         self._last_notice = time.monotonic()
         self._last_guard = time.monotonic()
         self._notice_gap = random.uniform(NOTICE_MIN_GAP, NOTICE_MAX_GAP)
@@ -301,6 +316,8 @@ class Mind(threading.Thread):
             requests = [Request("security", text)]  # a safety ask the model fumbled; sweep anyway
         elif not requests and _SCREEN_JOB.search(text):
             requests = [Request("screen", text)]  # it refused a real job; offer it anyway
+        elif not requests and _ERRAND.search(text):
+            requests = [Request("errand", text)]  # they pointed at a web page; go read it
         requests = [r if r.text else Request(r.kind, text) for r in requests]
         for request in requests:
             self._handle(request, text)
@@ -331,6 +348,8 @@ class Mind(threading.Thread):
             self._do_checkup(user_text)
         elif request.kind == "clip":
             self._do_clip(request.text, user_text)
+        elif request.kind == "errand":
+            self._do_errand(request.text, user_text)
         elif request.kind == "do":
             if not names_target(request.text, user_text):
                 self._voice.say(VAGUE_LINE)
@@ -406,6 +425,40 @@ class Mind(threading.Thread):
             self._voice.say(CLIP_BROKE_LINE)
             return
         for sentence in sentences or ["That's just gibberish to me. Copy something that makes sense."]:
+            self._voice.say(sentence)
+
+    def _do_errand(self, question: str, user_text: str) -> None:
+        if not _ERRAND.search(user_text):
+            log.info("ignored a web errand the user did not ask for")
+            return
+        if not self.browsing:
+            self._voice.say(ERRAND_OFF_LINE)
+            return
+        url = errands.extract_url(user_text) or errands.extract_url(question)
+        if not url:
+            self._voice.say(ERRAND_NO_URL_LINE)
+            return
+        self._voice.say(ERRAND_WORKING_LINE)  # loading a page takes a few seconds; cover it
+        try:
+            title, text = self._read_web(url)
+        except browser.CannotBrowse as problem:
+            self._voice.say(str(problem))
+            return
+        except Exception:
+            log.exception("web errand fetch failed")
+            self._voice.say(ERRAND_BROKE_LINE)
+            return
+        if not text:
+            self._voice.say(ERRAND_EMPTY_LINE)
+            return
+        content = f"{title}\n\n{text}" if title else text
+        try:
+            sentences = self._web_errand(question, content, self.memory)
+        except Exception:
+            log.exception("web errand reasoning failed")
+            self._voice.say(ERRAND_BROKE_LINE)
+            return
+        for sentence in sentences or ["That page is useless. Nothing worth reading on it."]:
             self._voice.say(sentence)
 
     def _do_checkup(self, user_text: str) -> None:
