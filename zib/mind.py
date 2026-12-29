@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from zib import brain, browser, clipboard, errands, gate, memory as store, mood, reminders as rem, security as sec
+from zib import antivirus, brain, browser, clipboard, errands, gate, memory as store, mood, reminders as rem, security as sec
 from zib.claude import CommandWindowOpened, LimitReached, NotSignedIn, Request, ScreenControlMissing
 from zib.eyes import CannotSee
 from zib.screen import CannotSeeScreen
@@ -117,7 +117,7 @@ _SECURITY = re.compile(
     r"\b(security|am i (safe|protected|secure|hacked)|is (my|this|the) (pc|computer|system|machine|laptop) "
     r"(safe|secure|hacked|protected)|any (threats|viruses|virus|malware|intruders)|virus(es)?|malware|antivirus|"
     r"defender|firewall|hacked|intrud\w*|check (my|the) (pc|computer|system|security|defen\w+)|"
-    r"security (check|checkup|scan|sweep)|scan (my|the|for|this)|am i exposed|is anything wrong with my (pc|computer))\b",
+    r"security (check|checkup|scan|sweep)|am i exposed|is anything wrong with my (pc|computer))\b",
     re.I)
 
 
@@ -191,6 +191,8 @@ class Mind(threading.Thread):
                  notice: Callable[[str, store.Memory, str], list[str]] = lambda image, memory, seeing: [],
                  checkup: Callable[[], tuple[sec.Check, ...]] = sec.checkup,
                  guard_scan: Callable[[], list[str]] = lambda: [],
+                 start_scan: Callable[[antivirus.Target, Callable[[list[str]], None]], bool] = lambda target, done: False,
+                 in_background: Callable[[Callable[[], None]], None] = antivirus.in_background,
                  clip: Callable[[str, str, store.Memory], list[str]] = brain.clip,
                  read_clipboard: Callable[[], str] = clipboard.read_text,
                  read_web: Callable[[str], tuple[str, str]] = browser.read_page,
@@ -207,10 +209,11 @@ class Mind(threading.Thread):
         self._act, self._see, self._vision = act, see, vision
         self._see_screen, self._read_screen = see_screen, read_screen
         self._notice_fn = notice
-        self._checkup, self._guard_scan = checkup, guard_scan
+        self._checkup, self._guard_scan, self._start_scan = checkup, guard_scan, start_scan
         self._clip, self._read_clipboard = clip, read_clipboard
         self._read_web, self._web_errand = read_web, web_errand
         self._run_errand, self._errand_step, self._open_session = run_errand, errand_step, open_session
+        self._in_background, self._guard_lock = in_background, threading.Lock()
         self.notices = True  # pipe up unprompted about what he sees (only when a sense is on)
         self.guards = True  # watch the system for threats in the background and warn out loud
         self.browsing = True  # may fetch and read a web page the user points him at (read-only)
@@ -339,7 +342,11 @@ class Mind(threading.Thread):
             exchange = ({"role": "user", "content": text}, *self._history[-1:])
             self._unreflected = (*self._unreflected, *exchange)[-MAX_KEPT_MESSAGES:]
         requests = self._drop_unasked(requests, text)
-        if not requests and _ASK_CLAUDE.search(text):
+        target = antivirus.parse_target(text)
+        if target and self._is_scan_job(target, requests):
+            requests = []
+            self._do_scan(target)
+        elif not requests and _ASK_CLAUDE.search(text):
             requests = [Request("ask", text)]
         elif not requests and _CLIP.search(text):
             requests = [Request("clip", text)]  # they asked about what they copied; read it
@@ -523,6 +530,8 @@ class Mind(threading.Thread):
     def _do_checkup(self, user_text: str) -> None:
         if not _SECURITY.search(user_text):
             log.info("ignored a security check the user did not ask for")
+            if antivirus.mentions_scan(user_text):  # Zib may have said he's on it, so own up that he isn't
+                self._voice.say(antivirus.REFUSED_LINES["unclear"])
             return
         self._voice.say(CHECKING_LINE)  # the sweep takes a few seconds; cover it
         try:
@@ -533,20 +542,47 @@ class Mind(threading.Thread):
             return
         self._respond({"role": "user", "content": security_cue(checks)})
 
+    @staticmethod
+    def _is_scan_job(target: antivirus.Target, requests: list[Request]) -> bool:
+        """The user's words decide, unless they clearly wanted something else, like code that scans."""
+        kinds = {r.kind for r in requests} - {"security"}
+        return not kinds & {"code", "ask", "duet", "remind"} if target.kind in antivirus.SCAN_TYPES else not kinds
+
+    def _do_scan(self, target: antivirus.Target) -> None:
+        if target.kind in antivirus.REFUSED_LINES:
+            self._voice.say(antivirus.REFUSED_LINES[target.kind])
+        elif self._start_scan(target, lambda lines: self._inbox.put(("scanned", lines))):
+            self._voice.say(antivirus.STARTED_LINES[target.kind])
+        else:
+            self._voice.say(antivirus.BUSY_LINE)
+
+    def _do_scanned(self, lines: list[str]) -> None:
+        for line in lines:
+            self._voice.say(line)
+        self._history = trim((  # so "what did you find?" is answered from the real result
+            *self._history, {"role": "user", "content": "(The Microsoft Defender scan just ended.)"},
+            {"role": "assistant", "content": antivirus.memory_note(lines)}))
+        self._last_chat = time.monotonic()
+
     def _guard_tick(self) -> None:
-        """Background security watch: new ports, drives or accounts, spoken straight out (no model)."""
+        """Background security watch: threats, new ports, drives or accounts, spoken straight out (no model)."""
         if not self.guards:
             return
         if time.monotonic() - self._last_guard < GUARD_POLL:
             return
-        if self._voice.is_busy:
+        if self._voice.is_busy or not self._guard_lock.acquire(blocking=False):
             return  # try again next tick; don't bury an alert under whatever he's mid-saying
         self._last_guard = time.monotonic()
+        self._in_background(self._sweep)  # Windows can be slow to answer, and he should still hear you
+
+    def _sweep(self) -> None:
         try:
             alerts = self._guard_scan()
         except Exception:
             log.warning("security guard sweep failed", exc_info=True)
             return
+        finally:
+            self._guard_lock.release()
         for alert in alerts:
             self._voice.say(alert)
         if alerts:

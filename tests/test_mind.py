@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from zib import browser, gate
+from zib import antivirus, browser, gate
 from zib import mind as mind_module
 from zib import security as sec
 from zib.claude import NotSignedIn, Request
@@ -29,7 +29,7 @@ def make(tmp_path, think=lambda memory, history: iter(["Hi, dumbass."]), reflect
     voice = FakeVoice()
     states = []
     return Mind(tmp_path / "m.json", voice, states.append, lambda mood: None, think, reflect,
-                lambda memory, history: None, **extra), voice, states
+                lambda memory, history: None, **{"in_background": lambda job: job(), **extra}), voice, states
 
 
 def finish(mind):
@@ -520,6 +520,81 @@ def test_ordinary_talk_does_not_trigger_a_checkup(tmp_path):
     finish(mind)
     assert calls == []
     assert mind_module.CHECKING_LINE not in voice.said
+
+
+def scan_mind(tmp_path, starts=True, **extra):
+    asked = []
+    mind, voice, _ = make(tmp_path, start_scan=lambda target, done: asked.append((target, done)) or starts, **extra)
+    return mind, voice, asked
+
+
+def test_asking_for_a_scan_starts_defender_not_a_checkup(tmp_path):
+    checks = []
+    mind, voice, asked = scan_mind(tmp_path, checkup=lambda: checks.append(True) or ())
+    mind.hear("scan my pc")
+    finish(mind)
+    assert [target.kind for target, _ in asked] == ["quick"] and checks == []
+
+
+def test_scan_result_is_spoken_when_it_comes_back(tmp_path):
+    mind, voice, asked = scan_mind(tmp_path)
+    mind._do_hear("scan my pc")
+    asked[0][1](["All clean."])
+    finish(mind)
+    assert voice.said[-1] == "All clean."
+
+
+def test_the_model_alone_can_never_start_a_scan(tmp_path):
+    think = lambda memory, history: iter(["Ugh.", Request("security", "do a full scan of my pc")])
+    mind, _, asked = scan_mind(tmp_path, think=think)
+    mind.hear("tell me a joke")
+    finish(mind)
+    assert asked == []
+
+
+def test_a_coding_request_about_scanning_is_not_hijacked(tmp_path):
+    think = lambda memory, history: iter(["Ugh.", Request("code", "a virus scanner")])
+    mind, _, asked = scan_mind(tmp_path, think=think)
+    mind.hear("write a program to scan my pc")
+    finish(mind)
+    assert asked == []
+
+
+def test_a_second_scan_is_refused_while_one_runs(tmp_path):
+    mind, voice, _ = scan_mind(tmp_path, starts=False)
+    mind.hear("scan my pc")
+    finish(mind)
+    assert voice.said[-1] == antivirus.BUSY_LINE
+
+
+def test_a_scan_reminder_is_a_reminder(tmp_path):
+    think = lambda memory, history: iter(["Ugh.", Request("remind", "in 5 minutes | scan my pc")])
+    mind, _, asked = scan_mind(tmp_path, think=think)
+    mind._do_hear("remind me to scan my pc in 5 minutes")
+    assert asked == [] and len(mind._reminders) == 1
+
+
+def test_zib_owns_up_when_a_promised_scan_is_not_understood(tmp_path):
+    think = lambda memory, history: iter(["On it.", Request("security", "scan")])
+    mind, voice, asked = scan_mind(tmp_path, think=think)
+    mind._do_hear("I reckon a scan would be nice")
+    assert asked == [] and voice.said[-1] == antivirus.REFUSED_LINES["unclear"]
+
+
+def test_scan_result_is_remembered_without_the_threat_name(tmp_path):
+    mind, voice, _ = make(tmp_path)
+    mind._do_scanned(["Scan's done. Defender found 1 threat, including EvilName.", "It says it dealt with it."])
+    kept = mind._history[-1]["content"]
+    assert "EvilName" in voice.said[0] and "EvilName" not in kept and "1 threat" in kept
+
+
+def test_a_slow_sweep_does_not_pile_up(tmp_path):
+    jobs = []
+    mind, _, _ = make(tmp_path, guard_scan=lambda: [], in_background=jobs.append)
+    for _ in range(3):
+        mind._last_guard -= mind_module.GUARD_POLL + 1
+        mind._guard_tick()
+    assert len(jobs) == 1
 
 
 def test_guard_tick_speaks_alerts_when_due(tmp_path):

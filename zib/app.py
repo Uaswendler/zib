@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from zib import browser, errands, gaming, security, server
+from zib import antivirus, browser, errands, gaming, security, server
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import Ears, is_for_zib
 from zib import brain
@@ -137,11 +137,12 @@ class Zib:
         self.screen = Screen()
         self.voice = Voice(self.bridge.said.emit, self.bridge.level.emit)
         self._watchguard, self._intrusion = security.Watchguard(), security.Intrusion()
+        self._threats, self._scanner = antivirus.ThreatWatch(), antivirus.Scanner()
         self.mind = Mind(MEMORY_FILE, self.voice, self.bridge.state.emit, self.bridge.mood.emit,
                          start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
                          act=self.hands.do, see=self.eyes.look, vision=brain.look,
                          see_screen=self.screen.grab, read_screen=brain.read_screen,
-                         notice=brain.notice, guard_scan=self._guard_scan)
+                         notice=brain.notice, guard_scan=self._guard_scan, start_scan=self._scanner.start)
         self.claude = Claude(self._claude_done)
         self.ears = Ears(self._heard, self._is_talking, self.bridge.hearing.emit, self._kept_talking,
                          lambda: self.mind.is_waiting_for_yes)
@@ -376,8 +377,14 @@ class Zib:
         self.mind.notices = not self.mind.notices
 
     def _guard_scan(self) -> list[str]:
-        """One security sweep for the background watch: new ports/processes, then new drives/accounts."""
-        return self._watchguard.scan() + self._intrusion.scan()
+        """One security sweep for the background watch: threats, new ports/processes, then new drives/accounts."""
+        alerts: list[str] = []
+        for watch in (self._threats, self._watchguard, self._intrusion):
+            try:
+                alerts += watch.scan()
+            except Exception:  # one broken watch must not swallow what another just found
+                log.warning("%s failed", type(watch).__name__, exc_info=True)
+        return alerts
 
     def _toggle_guards(self) -> None:
         self.mind.guards = not self.mind.guards
