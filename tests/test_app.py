@@ -279,3 +279,16 @@ def test_the_summon_and_mute_hotkeys_are_registered(qt, make_zib):
     assert zib.hotkeys.bound["ctrl+alt+z"] == zib._summon
     assert zib.hotkeys.bound["ctrl+alt+k"] == zib._toggle_mic
     assert zib.summon_key == "ctrl+alt+z" and zib.mute_key == "ctrl+alt+k"
+
+
+@pytest.mark.parametrize("is_shared", [True, False])
+def test_quitting_leaves_a_shared_brain_loaded(qt, make_zib, monkeypatch, is_shared):
+    unloaded, closed = [], []
+    monkeypatch.setattr(app_module.server, "unload_model", lambda: unloaded.append(1))
+    monkeypatch.setattr(app_module.server, "is_shared", lambda: is_shared)
+    zib = make_zib()
+    wait_until(qt, lambda: zib._is_ready)
+    zib.bridge.closed.connect(lambda: closed.append(1))
+    zib.quit()
+    wait_until(qt, lambda: closed)
+    assert bool(unloaded) is not is_shared
