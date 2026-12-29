@@ -59,3 +59,18 @@ def test_an_eye_has_a_catch_light():
     painter.end()
     assert image.pixelColor(30, 32).lightness() < 90
     assert image.pixelColor(27, 24).lightness() > 220
+
+
+@pytest.mark.parametrize("mood", [0.0, -1.0])
+def test_no_line_separates_his_head_from_his_body(mood):
+    image = paint(mood=mood)
+    down = [image.pixelColor(X, Y + row).lightness() for row in range(20, 100)]
+    assert max(abs(a - b) for a, b in zip(down, down[1:])) <= 6  # shading only ever changes gradually
+
+
+@pytest.mark.parametrize("arm_angle", [46, 70, 92])
+def test_his_outline_is_one_closed_piece(arm_angle):
+    outline = body.silhouette(arm_angle)
+    assert len(outline.toSubpathPolygons()) == 1
+    for spot in [(0, -40), (0, 45), (0, 80), (20, 108), (-20, 108)]:
+        assert outline.contains(QPointF(*spot)), spot

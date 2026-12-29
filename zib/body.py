@@ -1,5 +1,6 @@
-"""Zib's body, painted to look like a soft 3D figure lit from the upper left.
+"""Zib's body, painted to look like one soft 3D figure lit from the upper left.
 
+His head, belly, arms and feet are one continuous outline, so no line ever separates them.
 Everything is a gradient drawn on the processor, so it costs the graphics card nothing.
 """
 import math
@@ -9,7 +10,6 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient
 
 INK = QColor("#17171c")
-OUTLINE = QColor(58, 60, 84, 190)  # keeps a white alien readable on a white window
 SHADOW = QColor(52, 48, 92)
 LAMP_OFF, LAMP_HEARING, LAMP_ON = QColor("#9aa0a6"), QColor("#5ad469"), QColor("#e4572e")
 
@@ -57,54 +57,45 @@ def soft_spot(painter: QPainter, center: QPointF, rx: float, ry: float, color: Q
     painter.restore()
 
 
-def solid(painter: QPainter, shape: QPainterPath, tones: Skin) -> None:
-    """Fill a shape as if it were round: lit upper left, dark lower right, light bouncing off the edge."""
-    box = shape.boundingRect()
-    reach = max(box.width(), box.height())
-    light = QRadialGradient(QPointF(box.center().x() + box.width() * 0.02, box.center().y() + box.height() * 0.02),
-                            reach * 0.66,
-                            QPointF(box.left() + box.width() * 0.32, box.top() + box.height() * 0.24))
-    light.setColorAt(0, tones.lit)
-    light.setColorAt(0.4, tones.base)
-    light.setColorAt(0.86, tones.shade)
-    light.setColorAt(1, tones.rim)
-    painter.setPen(QPen(OUTLINE, 1.6))
-    painter.setBrush(light)
-    painter.drawPath(shape)
+def right_edge(arm_angle: float) -> list[tuple[float, float]]:
+    """Points down his right side, crown to crotch, around (0, 0): head, neck, arm, belly, foot."""
+    turn = math.radians(arm_angle)
+    along, across = (math.sin(turn), math.cos(turn)), (math.cos(turn), -math.sin(turn))
+
+    def arm(out: float, up: float) -> tuple[float, float]:
+        return (36 + along[0] * out + across[0] * up, 53 + along[1] * out + across[1] * up)
+
+    return [(0, -78), (41, -69), (70, -43), (79, -9), (71, 19), (53, 35), (45, 43),
+            arm(16, 9), arm(31, 9.5), arm(40, 6), arm(43, 0), arm(40, -6), arm(31, -9), arm(17, -8.5),
+            (42, 76), (42, 90), (40, 100), (38, 109), (31, 116), (19, 117), (8, 113), (0, 108)]
 
 
-def oval(center: QPointF, rx: float, ry: float) -> QPainterPath:
-    shape = QPainterPath()
-    shape.addEllipse(center, rx, ry)
+def silhouette(arm_angle: float) -> QPainterPath:
+    """All of him as one smooth closed curve, so there are no joins to show."""
+    right = right_edge(arm_angle)
+    points = right + [(-x, y) for x, y in reversed(right[1:-1])]
+    count = len(points)
+
+    def slope(i: int) -> tuple[float, float]:
+        (ax, ay), (bx, by) = points[i - 1], points[(i + 1) % count]
+        length = math.hypot(bx - ax, by - ay)
+        return ((bx - ax) / length, (by - ay) / length)
+
+    shape = QPainterPath(QPointF(*points[0]))
+    for i, (x, y) in enumerate(points):
+        nx, ny = points[(i + 1) % count]
+        reach = math.hypot(nx - x, ny - y) * 0.36
+        (sx, sy), (ex, ey) = slope(i), slope((i + 1) % count)
+        shape.cubicTo(x + sx * reach, y + sy * reach, nx - ex * reach, ny - ey * reach, nx, ny)
     return shape
 
 
-def torso(x: float, y: float) -> QPainterPath:
-    """A pear: narrow under the head, round at the belly."""
-    shape = QPainterPath(QPointF(x, y + 16))
-    shape.cubicTo(x + 30, y + 16, x + 44, y + 52, x + 43, y + 74)
-    shape.cubicTo(x + 42, y + 98, x + 24, y + 107, x, y + 107)
-    shape.cubicTo(x - 24, y + 107, x - 42, y + 98, x - 43, y + 74)
-    shape.cubicTo(x - 44, y + 52, x - 30, y + 16, x, y + 16)
-    return shape
-
-
-def head(x: float, y: float) -> QPainterPath:
-    """A little wider at the cheeks than at the crown."""
-    shape = QPainterPath(QPointF(x, y - 78))
-    shape.cubicTo(x + 44, y - 78, x + 79, y - 48, x + 79, y - 10)
-    shape.cubicTo(x + 79, y + 28, x + 42, y + 47, x, y + 47)
-    shape.cubicTo(x - 42, y + 47, x - 79, y + 28, x - 79, y - 10)
-    shape.cubicTo(x - 79, y - 48, x - 44, y - 78, x, y - 78)
-    return shape
-
-
-def draw_antenna(painter: QPainter, x: float, y: float, pose: Pose, tones: Skin) -> None:
-    tip = QPointF(x + 28 + pose.sway, y - 102)
-    stalk = QPainterPath(QPointF(x + 8, y - 72))
-    stalk.quadTo(x + 13, y - 94, tip.x() - 2, tip.y() + 2)
+def draw_antenna(painter: QPainter, pose: Pose, tones: Skin) -> None:
+    tip = QPointF(28 + pose.sway, -102)
+    stalk = QPainterPath(QPointF(7, -70))
+    stalk.quadTo(13, -94, tip.x() - 2, tip.y() + 2)
     painter.setBrush(Qt.NoBrush)
-    for color, width in ((OUTLINE, 7.0), (tones.shade, 4.6), (tones.lit, 1.8)):
+    for color, width in ((clear(tones.shade.darker(150), 70), 7.5), (tones.shade, 5.6), (tones.base, 3.6), (tones.lit, 1.6)):
         painter.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap))
         painter.drawPath(stalk)
     size = pose.lamp_size + 1
@@ -114,7 +105,7 @@ def draw_antenna(painter: QPainter, x: float, y: float, pose: Pose, tones: Skin)
     bulb.setColorAt(0, pose.lamp.lighter(165))
     bulb.setColorAt(0.5, pose.lamp)
     bulb.setColorAt(1, pose.lamp.darker(150))
-    painter.setPen(QPen(clear(pose.lamp.darker(220), 200), 1.4))
+    painter.setPen(Qt.NoPen)
     painter.setBrush(bulb)
     painter.drawEllipse(tip, size, size)
     soft_spot(painter, tip - QPointF(size * 0.35, size * 0.4), size * 0.42, size * 0.34, QColor(Qt.white), 235)
@@ -122,36 +113,36 @@ def draw_antenna(painter: QPainter, x: float, y: float, pose: Pose, tones: Skin)
 
 def draw_body(painter: QPainter, x: float, y: float, pose: Pose) -> None:
     tones = skin(pose.anger)
-    soft_spot(painter, QPointF(x + 5, y + 119), 68, 11, QColor(Qt.black), 120)
-    draw_antenna(painter, x, y, pose, tones)
-    for side in (-1, 1):
-        solid(painter, oval(QPointF(x + side * 21, y + 106), 17, 11.5), tones)
-
-    belly = torso(x, y)
-    solid(painter, belly, tones)
+    whole = silhouette(min(92.0, 46 + pose.anger * 34 + pose.mouth * 22))
+    white = QColor(Qt.white)
     painter.save()
-    painter.setClipPath(belly)
-    soft_spot(painter, QPointF(x + 4, y + 36), 58, 30, SHADOW, 135)   # the head's shadow on his chest
-    soft_spot(painter, QPointF(x - 10, y + 72), 22, 20, QColor(Qt.white), 150)
-    painter.restore()
+    painter.translate(x, y)
+    soft_spot(painter, QPointF(5, 119), 68, 11, QColor(Qt.black), 120)
+    draw_antenna(painter, pose, tones)
+    painter.setBrush(Qt.NoBrush)
+    haze = tones.shade.darker(150)  # so a white alien still reads on a white window
+    for width, alpha in ((5.0, 24), (2.4, 60)):
+        painter.setPen(QPen(clear(haze, alpha), width))
+        painter.drawPath(whole)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(tones.base)
+    painter.drawPath(whole)
 
+    painter.setClipPath(whole, Qt.IntersectClip)
+    painter.setBrush(Qt.NoBrush)
+    for width in range(3, 46, 3):  # he curves away from you toward his edges; many faint steps, so no rings show
+        painter.setPen(QPen(clear(tones.shade, 15), width))
+        painter.drawPath(whole)
+    soft_spot(painter, QPointF(52, 26), 62, 52, tones.shade, 200)    # far side of his head
+    soft_spot(painter, QPointF(34, 84), 42, 46, tones.shade, 170)    # far side of his belly
+    soft_spot(painter, QPointF(4, 52), 66, 24, SHADOW, 58)           # his head shades his chest, with no hard edge
+    soft_spot(painter, QPointF(-28, -40), 62, 46, tones.lit, 255)
+    soft_spot(painter, QPointF(-34, -52), 32, 17, white, 255)
+    soft_spot(painter, QPointF(-11, 78), 27, 24, tones.lit, 235)
     for side in (-1, 1):
-        painter.save()
-        painter.translate(x + side * 35, y + 44)
-        painter.rotate(-side * (24 + pose.anger * 45 + pose.mouth * 25))
-        arm = QPainterPath()
-        arm.addRoundedRect(QRectF(-8.5, -2, 17, 44), 8.5, 8.5)
-        solid(painter, arm, tones)
-        painter.restore()
-
-    skull = head(x, y)
-    solid(painter, skull, tones)
-    painter.save()
-    painter.setClipPath(skull)
-    soft_spot(painter, QPointF(x + 14, y + 50), 74, 26, SHADOW, 70)   # his chin turns away from the light
-    soft_spot(painter, QPointF(x - 34, y - 52), 34, 18, QColor(Qt.white), 255)
-    for side in (-1, 1):
-        soft_spot(painter, QPointF(x + side * 52, y + 8), 17, 11, QColor(255, 120, 130), 60 + round(70 * pose.anger))
+        soft_spot(painter, QPointF(side * 58 - 3, 74), 12, 12, tones.lit, 120)
+        soft_spot(painter, QPointF(side * 21 - 4, 103), 11, 6, tones.lit, 150)
+        soft_spot(painter, QPointF(side * 52, 8), 17, 11, QColor(255, 120, 130), 60 + round(70 * pose.anger))
     painter.restore()
 
 
