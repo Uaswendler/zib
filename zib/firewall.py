@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import psutil
 
 from zib.antivirus import in_background, is_remote, plain
+from zib.ears import NAMES
 
 CREATE_NO_WINDOW = 0x08000000
 READ_TIMEOUT = 10.0
@@ -80,9 +81,11 @@ class Reply:
 
 # ---- what the user asked for ------------------------------------------------------------------
 
-_LEAD = r"^\W*(?:(?:hey|ok|okay|zib|please|now|just|go|can you|could you|will you|would you|i want you to|i need you to)\W+)*"
+_YES = r"(?:yes|yeah|yep|yup|sure)"
+_LEAD = (rf"^\W*(?:(?:{NAMES}|{_YES}|hey|yo|ok|okay|alright|all right|so|well|um|uh|oh|actually|please|now|just|then|let'?s|go ahead and|go|i said|"
+         r"(?:can|could|will|would) you|can we|i wanna|(?:i want|i need|i'?d like|i would like)(?: you)? to)\W+)*")
 _NET = r"(?:(?:the|my) )?(?:internet|network|web|online|wi-?fi|(?:windows )?firewall)(?: access)?"
-_END = r"(?:\W+(?:please|now|right now|again|for me|zib|thanks|completely|entirely))*\W*$"
+_END = r"(?:\W+(?:please|now|right now|again|for me|zib|thanks|completely|entirely))*(?:,\s*(?:" + NAMES + r"))?\W*$"
 _THING = r"(?P<name>.+?)"
 _USING = r"(?:(?:using|accessing|reaching|connecting to|getting on to|getting on|getting|going|talking to)\s+)"
 _BLOCK = tuple(re.compile(_LEAD + form + _END, re.I) for form in (
@@ -109,6 +112,8 @@ _ABOUT_BLOCKS = re.compile(  # words that make it plainly about Zib's blocks, no
     r"internet|firewall|what(?:'s| is) blocked)\b", re.I)
 _EVERYTHING = re.compile(r"(?:everything|all|all of (?:them|it)|them all|all (?:the |my )?(?:apps|programs))", re.I)
 _WEBSITE = re.compile(r"(?:https?://)?(?:[a-z0-9-]+\.)+(?!exe\b)[a-z]{2,}(?:/\S*)?", re.I)
+_SAME_THING = re.compile(rf"{_LEAD}(?:block|cut) (?:it|that)(?: off)?(?: from {_NET})?{_END}", re.I)
+_SAYS_YES = re.compile(rf"^\W*{_YES}\b", re.I)
 _DRIVE_PATH = re.compile(r"[a-z]:[\\/]", re.I)
 
 
@@ -131,7 +136,7 @@ def parse_order(text: str) -> Order | None:
     for pattern in _UNBLOCK:
         if found := pattern.search(text):
             name = _tidy(found["name"])
-            is_sure = bool(_EVERYTHING.fullmatch(name) or re.search(r"\bfirewall\b|^\W*(?:zib\W+)?unblock\b.*\binternet\b", text, re.I))
+            is_sure = bool(_EVERYTHING.fullmatch(name) or re.search(rf"\bfirewall\b|{_LEAD}unblock\b.*\binternet\b", text, re.I))
             return Order("unblock", name, is_sure)
     for pattern in (*_BLOCK, _BARE_BLOCK):
         found = pattern.search(text)
@@ -143,6 +148,16 @@ def parse_order(text: str) -> Order | None:
         is_block = found.groupdict().get("verb", "").casefold() in ("block", "ban")
         return Order("block", name, is_sure=is_block and pattern is not _BARE_BLOCK)
     return None
+
+
+def is_yes(text: str, offered: object) -> bool:
+    """True for a yes that repeats the offer, like "yes, block it" or "yeah, block Steam"."""
+    if not isinstance(offered, Job) or len(text) > MAX_REQUEST:
+        return False
+    if _SAME_THING.search(text):
+        return True
+    order = parse_order(text) if _SAYS_YES.search(text) else None
+    return bool(order) and order.kind == "block" and _stem(order.name) in {_stem(path) for path in offered.paths}
 
 
 # ---- finding the program ----------------------------------------------------------------------

@@ -329,7 +329,7 @@ class Mind(threading.Thread):
         offered, self._offered = self._offered, None
         if time.monotonic() - self._offered_at > OFFER_SECONDS:
             offered = None
-        if offered and _YES.fullmatch(text):
+        if offered and (_YES.fullmatch(text) or firewall.is_yes(text, offered)):
             if isinstance(offered, firewall.Job):
                 self._change_wall(offered)
             else:

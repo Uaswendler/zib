@@ -44,6 +44,42 @@ def wall(shortcuts=(), running=(), rules=(), elevate=lambda script: "ok", **extr
     ("cut steam off from the internet", "steam"), ("keep discord off the internet", "discord"),
     (r'block "C:\Some App\a b.exe" from the internet', r"C:\Some App\a b.exe")])
 def test_block_requests(text, name):
+    check_block(text, name)
+
+
+@pytest.mark.parametrize("lead", ["Zip,", "Zeb,", "Hey Sib,", "Zibby,", "Yo Zib,", "I want to", "I wanna", "I'd like to", "I would like you to", "I need to",
+                                  "Yes,", "Yeah,", "So", "Um,", "Alright Zib,", "Let's", "Go ahead and", "Can we", "Zib, I want you to", "I said", "Actually,"])
+def test_natural_ways_to_start_a_block(lead):
+    check_block(f"{lead} block Steam from the internet.", "Steam")
+
+
+def test_his_misheard_name_can_come_last_without_eating_the_program():
+    check_block("Block Steam from the internet, Zip.", "Steam")
+    assert parse_order("unblock 7 zip").name == "7 zip"
+
+
+@pytest.mark.parametrize("text", ["I don't want to block steam from the internet", "I wanted to block steam from the internet", "do I need to block steam from the internet?",
+                                  "yes, but don't block steam from the internet", "I want to know if you block steam from the internet", "no, block steam from the internet later"])
+def test_near_misses_do_not_block(text):
+    assert parse_order(text) is None
+
+
+def test_natural_leads_still_cannot_weaken_the_firewall():
+    for text in ("I want to turn off the firewall", "Zip, turn off my firewall", "yeah, open port 80"):
+        assert wall()[0].handle(text).line == fw.NEVER_LINE
+
+
+@pytest.mark.parametrize("text,is_yes", [("yes, block it", True), ("block it", True), ("yeah block steam", True), ("Yes, block Steam from the internet.", True), ("cut it off", True),
+                                         ("block steam from the internet", False), ("yes, block chrome", False), ("don't block it", False), ("yes, unblock it", False), ("no", False)])
+def test_yes_can_repeat_the_request(text, is_yes):
+    assert fw.is_yes(text, Job("block", (r"C:\Steam\steam.exe",))) is is_yes
+
+
+def test_yes_to_something_else_is_not_a_yes_to_a_block():
+    assert not fw.is_yes("yes, block it", None) and not fw.is_yes("block it", "code")
+
+
+def check_block(text, name):
     order = parse_order(text)
     assert (order.kind, order.name) == ("block", name)
 

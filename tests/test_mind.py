@@ -777,6 +777,15 @@ def test_blocking_waits_for_a_yes_and_skips_the_model(tmp_path):
     assert "Steam's blocked." in voice.said
 
 
+def test_yes_block_it_counts_as_yes(tmp_path):
+    wall = FakeWall(firewall.Reply("Block it?", offer=firewall.Job("block", ("steam.exe",))))
+    for answer in ("yes, block it", "yes, block steam from the internet"):
+        mind, _, _ = make(tmp_path, wall=wall)
+        mind._do_hear("block steam from the internet")
+        mind._do_hear(answer)
+    assert len(wall.jobs) == 2
+
+
 def test_no_or_silence_means_no_block(tmp_path):
     wall = FakeWall(firewall.Reply("Block it?", offer=firewall.Job("block", ("steam.exe",))))
     mind, _, _ = make(tmp_path, wall=wall)

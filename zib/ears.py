@@ -29,7 +29,8 @@ ATTENTION_SECONDS = 25.0
 # The user faces the webcam, whose mic hears them; the Realtek jack barely does. Override with ZIB_MIC.
 PREFERRED_MIC = os.environ.get("ZIB_MIC", "FHD Camera")
 
-_NAME = re.compile(r"\b(zibb?|zip|zeb|zibby|sib|jib|xib|zid)\b", re.I)
+NAMES = "zibb?|zip|zeb|zibby|sib|jib|xib|zid"  # his name, and what it gets misheard as
+_NAME = re.compile(rf"\b({NAMES})\b", re.I)
 _UNFINISHED = re.compile(r"\b(and|but|or|so|um|uh|the|a|an|to|of|my|because|like|with|if|i)[.,]?$|\.\.\.$|\u2026$", re.I)
 log = logging.getLogger(__name__)
 
