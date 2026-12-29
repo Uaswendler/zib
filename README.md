@@ -64,7 +64,7 @@ The default brain is `qwen3.6:35b-a3b`, a vision-capable model that wants a stro
 ## Install
 
 ```powershell
-git clone https://github.com/YOUR_NAME/zib.git
+git clone https://github.com/Uaswendler/zib.git
 cd zib
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
