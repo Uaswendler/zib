@@ -110,5 +110,5 @@ Rules of thumb encoded as checks: *does it spend money, change account state, se
 ## Open questions
 
 1. Approve from the phone — is sending the parked record as a file enough, or do we want a tiny approve link/flow?
-2. Persistent browser profile: reuse the user's real Chrome profile (max convenience, higher blast radius) or a dedicated Zib profile he logs into once (safer, more setup)?
+2. ~~Persistent browser profile~~ **Decided:** a dedicated Zib profile (`ZIB_HOME/browser`) that the user signs in to by hand. The user's own Chrome is never used, and plain page reading stays signed out.
 3. How chatty should Zib be mid-errand — narrate every step, or just "working… / parked / done"?

@@ -1,19 +1,24 @@
-"""A read-only web page reader for Zib: fetch a page and hand back its text.
+"""Zib's web browser (see docs/specs/browser-errands.md).
 
-Phase 1 of the browser-errands feature (see docs/specs/browser-errands.md): Zib opens a
-PUBLIC web page the user points him at and reads it. He does not log in, click through,
-submit, or buy anything — that is the safety gate of a later phase. Playwright is imported
-lazily inside the live fetch, so the app runs fine until a page is actually requested.
+`read_page` reads a PUBLIC page in a throwaway browser that is signed in to nothing. `Session` is
+for errands: it uses Zib's own saved profile, separate from the user's Chrome, holding only the
+sign-ins the user made there by hand. Playwright is imported lazily, so the app runs without it.
 """
 import logging
+import shutil
+import threading
 from collections.abc import Callable
 from typing import NamedTuple
 from urllib.parse import urlparse
+
+from zib.paths import BROWSER_PROFILE
 
 MAX_PAGE_CHARS = 6000  # keep a page comfortably inside the model's context window
 NAV_TIMEOUT_MS = 20000
 ACTION_TIMEOUT_MS = 10000
 SETTLE_MS = 500
+BUSY_LINE = "I've already got my browser open. Close that window or let me finish first."
+_in_use = threading.Lock()  # two browsers on one profile would corrupt it
 log = logging.getLogger(__name__)
 
 
@@ -124,33 +129,44 @@ class Session:
 
     def __init__(self, *, headless: bool = True, timeout_ms: int = ACTION_TIMEOUT_MS) -> None:
         self._headless, self._timeout = headless, timeout_ms
-        self._play = self._browser = self._page = None
+        self._play = self._context = self._page = None
+        self._is_closed = self._has_profile = False
 
     def __enter__(self) -> "Session":
         sync_playwright = _import_playwright()
+        if not _in_use.acquire(blocking=False):
+            raise CannotBrowse(BUSY_LINE)
+        self._has_profile = True
         try:
+            BROWSER_PROFILE.mkdir(parents=True, exist_ok=True)
             self._play = sync_playwright().start()
-            self._browser = self._play.chromium.launch(headless=self._headless)
-            self._page = self._browser.new_context().new_page()
-        except CannotBrowse:
-            raise
+            # The full browser even when hidden, so it can read the sign-ins made in the visible one.
+            self._context = self._play.chromium.launch_persistent_context(
+                str(BROWSER_PROFILE), channel="chromium", headless=self._headless)
+            self._context.on("close", self._note_closed)
+            self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
         except Exception as error:
+            log.exception("could not start the browser")
             self.__exit__(None, None, None)
             raise CannotBrowse("Couldn't start my browser. Figures.") from error
         return self
 
     def __exit__(self, *exc) -> None:
-        if self._browser is not None:
-            try:
-                self._browser.close()
-            except Exception:
-                pass
-        if self._play is not None:
-            try:
-                self._play.stop()
-            except Exception:
-                pass
-        self._browser = self._play = self._page = None
+        try:
+            for close in (self._context and self._context.close, self._play and self._play.stop):
+                try:
+                    if close:
+                        close()
+                except Exception:  # usually the user closed the window first
+                    log.debug("the browser was already closed", exc_info=True)
+        finally:
+            self._context = self._play = self._page = None
+            if self._has_profile:
+                self._has_profile = False
+                _in_use.release()
+
+    def _note_closed(self, *_) -> None:
+        self._is_closed = True
 
     @property
     def url(self) -> str:
@@ -185,8 +201,26 @@ class Session:
     def wait_until_closed(self, poll_ms: int = 500) -> None:
         """Block until the human closes the window. Waits through Playwright, because a plain sleep
         would stop it from ever hearing that the window closed."""
-        while self._browser.is_connected() and self._page.context.pages:
+        while not self._is_closed and self._context.pages:
             try:
-                self._page.context.pages[0].wait_for_timeout(poll_ms)
+                self._context.pages[0].wait_for_timeout(poll_ms)
             except Exception:  # that tab closed mid-wait; the loop checks whether any are left
                 log.debug("a tab closed while waiting", exc_info=True)
+
+
+def has_sign_ins() -> bool:
+    return BROWSER_PROFILE.is_dir()
+
+
+def forget_sign_ins() -> None:
+    """Delete Zib's browser profile, signing him out of everything on this PC."""
+    if not _in_use.acquire(blocking=False):
+        raise CannotBrowse(BUSY_LINE)
+    try:
+        if BROWSER_PROFILE.is_dir():
+            shutil.rmtree(BROWSER_PROFILE)
+    except OSError as error:
+        log.exception("could not delete the browser profile")
+        raise CannotBrowse("I couldn't delete all my sign-ins. Close my browser and try again.") from error
+    finally:
+        _in_use.release()

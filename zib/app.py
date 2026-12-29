@@ -389,6 +389,36 @@ class Zib:
         self.face.say("Fine, I'll read web pages for you again." if self.mind.browsing
                       else "No more web reading. Your loss.")
 
+    def _sign_in_to_sites(self) -> None:
+        """Open Zib's own browser for the user to sign in by hand. Zib reads and types nothing in it."""
+        def work() -> None:
+            try:
+                with browser.Session(headless=False) as session:
+                    self.bridge.said.emit("That's my browser, not yours. Sign in to the sites you want me using, "
+                                          "then close it. I'm not touching a thing.")
+                    session.wait_until_closed()
+                self.bridge.said.emit("Good. I'll stay signed in to those.")
+            except browser.CannotBrowse as problem:
+                self.bridge.said.emit(str(problem))
+            except Exception:
+                log.exception("the sign-in browser failed")
+                self.bridge.said.emit("My browser fell over. Check zib.log.")
+
+        threading.Thread(target=work, name="site-sign-in", daemon=True).start()
+
+    def _forget_sign_ins(self) -> None:
+        answer = QMessageBox.question(
+            None, "Forget Zib's sign-ins?",
+            "This signs Zib out of every site by deleting his browser profile. It can't be undone, but you can sign "
+            "him in again. Your own Chrome isn't affected.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            browser.forget_sign_ins()
+            self.face.say("Done. I'm signed out of everything.")
+        except browser.CannotBrowse as problem:
+            self.face.say(str(problem))
+
     def _show_parked(self) -> None:
         ParkedErrandsDialog(errands.load_parked(HOME), self._finish_errand,
                             lambda errand_id: errands.discard_parked(HOME, errand_id)).exec()
@@ -455,6 +485,9 @@ class Zib:
         menu.addAction(f"Watch for threats ({guard})", self._toggle_guards)
         web = "on" if self.mind.browsing else "off"
         menu.addAction(f"Read web pages ({web})", self._toggle_browsing)
+        menu.addAction("Sign Zib in to websites...", self._sign_in_to_sites)
+        if browser.has_sign_ins():
+            menu.addAction("Forget Zib's website sign-ins...", self._forget_sign_ins)
         parked = errands.load_parked(HOME)
         if parked:
             menu.addAction(f"Parked errands ({len(parked)})...", self._show_parked)

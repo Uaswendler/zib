@@ -112,7 +112,8 @@ All optional — set them as environment variables (the launcher sets the common
 - **Nothing leaves your machine.** Chat, voice, webcam frames, screenshots and clipboard text all go to the local model only.
 - **Clipboard** is read **only when you ask**, never logged or watched in the background.
 - **Security is defensive-only.** Zib checks and warns; he never attacks, kills processes, or changes your settings. He runs without admin and says so honestly when something (like BitLocker) is out of his reach.
-- **Claude is opt-in.** Zib can hand big jobs to [Claude Code](https://claude.com/claude-code) if you've installed and signed into it — that's the only thing that ever uses the network, and only when you ask.
+- **Claude is opt-in.** Zib can hand big jobs to [Claude Code](https://claude.com/claude-code) if you've installed and signed into it — only when you ask.
+- **Web errands use his own browser.** It's separate from your Chrome and only knows the sites you sign him in to by hand (menu → *Sign Zib in to websites*). On those sites he acts as you, up to the last button. *Forget Zib's website sign-ins* wipes it. Page text goes to the local model only.
 
 ## ⚠️ Heads up
 

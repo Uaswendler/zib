@@ -9,6 +9,7 @@ LOG_FILE = HOME / "zib.log"
 WORKSHOP = HOME / "projects"  # the only folder Claude Code may change
 SCREEN_CONFIG = HOME / "screen_control.json"
 USAGE_FILE = HOME / "claude_usage.json"
+BROWSER_PROFILE = HOME / "browser"  # Zib's own browser: only the sites the user signed him in to
 LOCK_FILE = HOME / "zib.lock"
 STOP_FLAG = HOME / "stopped.flag"  # Zib writes this when the user quits, so the watchdog stands down
 WATCHDOG_LOG = HOME / "watchdog.log"

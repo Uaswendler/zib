@@ -14,6 +14,8 @@ venv/
 memory.json
 memory.*.broken-*.json
 reminders.json
+/browser/
+/errands/
 *.log
 stopped.flag
 zib.lock

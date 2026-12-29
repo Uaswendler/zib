@@ -48,7 +48,10 @@ _COMMIT_CLICK = re.compile(
     r"continue with (google|apple|facebook|microsoft|email)|"
     r"agree|accept|consent|subscribe|start (\w+ )?trial|upgrade|donate|"
     r"unsubscribe|opt ?out|delete|deactivate|(remove|close|cancel) (\w+ )?(account|order|subscription|membership)|"
-    r"transfer|withdraw|apply now|save (card|payment))\b|^\W*order\W*$", re.I)
+    r"transfer|withdraw|apply now|save (card|payment|changes|settings|address)|"
+    # Things that act as the user on a site Zib is signed in to.
+    r"(un)?(like|follow|block|friend)|reply|comment|share|invite|report|connect|(up|down)?vote|"
+    r"archive|trash|renew|activate|enable|disable|turn (on|off)|claim|request)\b|^\W*order\W*$", re.I)
 
 # A form's submit button is a commit unless its name is plainly one of these.
 _SAFE_SUBMIT = re.compile(
