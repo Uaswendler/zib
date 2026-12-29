@@ -1,11 +1,11 @@
-"""Talks to the local Ollama model."""
+"""Talks to the local model, on Basalt or Ollama."""
 import json
 import os
 import re
 import urllib.request
 from collections.abc import Iterator
 
-from zib import gate
+from zib import basalt, gate
 from zib.claude import Request
 from zib.memory import Memory
 from zib.persona import system_prompt
@@ -89,6 +89,8 @@ def parse_reflection(raw: str) -> tuple[list[str], str, str]:
 
 
 def _post(body: dict):
+    if basalt.is_chosen():
+        return basalt.chat(body, TIMEOUT_SECONDS)
     request = urllib.request.Request(
         f"{OLLAMA_URL}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
     return urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS)

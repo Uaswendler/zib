@@ -481,7 +481,7 @@ class Zib:
 
     def _close(self) -> None:
         self.claude.close()
-        self._waking.join(WAKE_WAIT_SECONDS)  # so a half-started Ollama is not left behind
+        self._waking.join(WAKE_WAIT_SECONDS)  # so a half-started server is not left behind
         if self.mind.is_alive():
             self.mind.finish()
             self.mind.join(QUIT_WAIT_SECONDS)
@@ -489,7 +489,7 @@ class Zib:
         self.voice.close()
         if self._server:
             server.stop(self._server)
-        elif self._is_ready:
+        elif self._is_ready and not server.is_shared():
             self._unload()
         self.bridge.closed.emit()
 

@@ -99,6 +99,10 @@ All optional — set them as environment variables (the launcher sets the common
 | `ZIB_OLLAMA_URL` | `http://127.0.0.1:11434` | Where Ollama is (point at another box if you like). |
 | `ZIB_HOME` | `C:\AI\zib` | Where Zib keeps memory, reminders and logs. |
 | `ZIB_KOKORO_VENV` | `C:\AI\kokoro\venv` | The separate voice environment. |
+| `ZIB_BACKEND` | auto | `basalt` or `ollama`. Auto picks Basalt if it is installed at `ZIB_BASALT_HOME`. |
+| `ZIB_BASALT_HOME` | `C:\AI\llm-bench\basalt\...` | The [Basalt](https://github.com/jesdga95/basalt) folder (RTX 50 cards only). |
+| `ZIB_BASALT_CONFIG` | `game-coding.json` | The Basalt config Zib starts, inside that folder. It needs `"vision": "dynamic"`. |
+| `ZIB_BASALT_URL` / `ZIB_BASALT_MODEL` | `http://127.0.0.1:8080` / `qwen4` | Where Basalt is, and the model name. |
 | `ZIB_KEEP_ALIVE` | `60m` | How long Ollama keeps the model warm. |
 
 > **Lighter brains:** the camera / screen / clipboard-sight features need a **vision-capable** model. Smaller options to try: a smaller Qwen-VL, `llava`, or `moondream`. Text-only chat works with any model, but his eyes won't.

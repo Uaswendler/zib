@@ -1,4 +1,4 @@
-"""Starts and stops the local Ollama server when Zib needs it."""
+"""Starts and stops the local model server (Basalt or Ollama) when Zib needs it."""
 import json
 import os
 import subprocess
@@ -6,6 +6,7 @@ import time
 import urllib.error
 import urllib.request
 
+from zib import basalt
 from zib.brain import MODEL, OLLAMA_URL
 from zib.leash import Leash
 from zib.paths import OLLAMA_EXE
@@ -15,6 +16,8 @@ SPARE_GPU_BYTES = 1800 * 1024 ** 2  # room for hearing and speech
 
 
 def is_running() -> bool:
+    if basalt.is_chosen():
+        return basalt.is_running()
     try:
         with urllib.request.urlopen(f"{OLLAMA_URL}/api/version", timeout=2):
             return True
@@ -22,16 +25,24 @@ def is_running() -> bool:
         return False
 
 
-def start() -> Leash | None:
-    """Start Ollama for this PC only. Returns None if it was already running."""
-    if is_running():
-        return None
+def _launch() -> subprocess.Popen:
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "creationflags": subprocess.CREATE_NO_WINDOW}
+    if basalt.is_chosen():
+        if not basalt.EXE.exists():
+            raise RuntimeError("Basalt is not installed")
+        return subprocess.Popen(basalt.command(), cwd=basalt.HOME, env=basalt.environment(), **quiet)
     if not OLLAMA_EXE.exists():
         raise RuntimeError("Ollama is not installed")
-    process = subprocess.Popen(
+    return subprocess.Popen(
         [str(OLLAMA_EXE), "serve"], env={**os.environ, "OLLAMA_HOST": "127.0.0.1:11434",
-                                                 "OLLAMA_GPU_OVERHEAD": str(SPARE_GPU_BYTES)},
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+                                         "OLLAMA_GPU_OVERHEAD": str(SPARE_GPU_BYTES)}, **quiet)
+
+
+def start() -> Leash | None:
+    """Start the model server for this PC only. Returns None if it was already running."""
+    if is_running():
+        return None
+    process = _launch()
     leash = Leash(process)
     deadline = time.monotonic() + START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
@@ -39,11 +50,19 @@ def start() -> Leash | None:
             return leash
         time.sleep(0.5)
     leash.kill()
-    raise RuntimeError("Ollama did not start")
+    raise RuntimeError("the model server did not start")
+
+
+def is_shared() -> bool:
+    """True if other programs may be using the same server, so quitting must not unload it."""
+    return basalt.is_chosen()
 
 
 def unload_model() -> None:
     """Free the graphics card."""
+    if basalt.is_chosen():
+        basalt.unload()
+        return
     body = json.dumps({"model": MODEL, "keep_alive": 0}).encode()
     request = urllib.request.Request(f"{OLLAMA_URL}/api/generate", body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=20):
