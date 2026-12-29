@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from zib import brain, browser, clipboard, errands, memory as store, mood, reminders as rem, security as sec
+from zib import brain, browser, clipboard, errands, gate, memory as store, mood, reminders as rem, security as sec
 from zib.claude import CommandWindowOpened, LimitReached, NotSignedIn, Request, ScreenControlMissing
 from zib.eyes import CannotSee
 from zib.screen import CannotSeeScreen
@@ -75,10 +75,34 @@ _CLIP = re.compile(
     r"(define|translate|spell|unscramble|summari[sz]e|explain) (this|that|it)\b|"
     r"what does (this|that) (word|text|mean)|paste(d)?\b)", re.I)
 ERRAND_WORKING_LINE = "hang on, let me go read that page..."
+ERRAND_PREP_LINE = "ugh, fine. Let me go set that up — give me a minute, this is tedious."
 ERRAND_NO_URL_LINE = "Give me an actual link to read, genius. For a plain web search, tell me to ask Claude."
 ERRAND_OFF_LINE = "You switched off my web reading. Turn it back on if you want me snooping pages."
 ERRAND_EMPTY_LINE = "That page gave me nothing to read. Blank, or it blocked me. Dead end."
 ERRAND_BROKE_LINE = "I opened that page but my brain tripped over it. Try again."
+# What the user says that means DOING something on a page (prep-and-park), not just reading it.
+_TRANSACT = re.compile(
+    r"\b(add .{0,30} to (my |the )?(cart|basket|bag)|put .{0,30} in (my |the )?(cart|basket|bag)|add to cart|"
+    r"buy|order|re-?order|purchase|check ?out|book|reserve|sign .{0,15} up|sign up|register for|"
+    r"fill (in|out)|apply for|subscribe to|schedule|rsvp)\b", re.I)
+
+
+def parked_line(errand: gate.ParkedErrand) -> str:
+    """How Zib reports a prep-and-park errand out loud — blunt, and honest about what he did NOT do."""
+    count = len(errand.steps)
+    steps = f"{count} step{'s' if count != 1 else ''}"
+    if errand.reason == "committed":
+        target = errand.pending.target if errand.pending else "the final button"
+        return (f"Okay, I set it all up and stopped dead at '{target}' — that's the part that actually commits. "
+                f"{steps} done, parked for you. Click that one yourself; I'm not pulling that trigger alone.")
+    if errand.reason == "blocked":
+        return "It tried to shove me off to some other site, so I stopped. Not walking into that blind."
+    if errand.reason == "budget":
+        return f"I worked at it {steps} and ran out of patience before finishing. Wasn't going to just start clicking shit."
+    if errand.reason == "stuck":
+        return "Got stuck on that page and couldn't make it work. Figures."
+    return (f"Did what I could without buying or sending anything — {steps}, all set up."
+            if count else "Nothing on that page needed doing, genius.")
 # What the user says that actually points at a web page to read, so Zib only ever fetches on request.
 _ERRAND = re.compile(
     r"https?://\S+"
@@ -168,6 +192,9 @@ class Mind(threading.Thread):
                  read_clipboard: Callable[[], str] = clipboard.read_text,
                  read_web: Callable[[str], tuple[str, str]] = browser.read_page,
                  web_errand: Callable[[str, str, store.Memory], list[str]] = brain.errand,
+                 run_errand: Callable[..., gate.ParkedErrand] = errands.run_errand,
+                 errand_step: Callable[[str, dict, tuple[str, ...]], gate.Action] = brain.errand_step,
+                 open_session: Callable[[], object] = browser.Session,
                  reminders_path: Path | None = None) -> None:
         super().__init__(name="mind", daemon=True)
         self._path, self._voice = path, voice
@@ -180,6 +207,7 @@ class Mind(threading.Thread):
         self._checkup, self._guard_scan = checkup, guard_scan
         self._clip, self._read_clipboard = clip, read_clipboard
         self._read_web, self._web_errand = read_web, web_errand
+        self._run_errand, self._errand_step, self._open_session = run_errand, errand_step, open_session
         self.notices = True  # pipe up unprompted about what he sees (only when a sense is on)
         self.guards = True  # watch the system for threats in the background and warn out loud
         self.browsing = True  # may fetch and read a web page the user points him at (read-only)
@@ -314,6 +342,8 @@ class Mind(threading.Thread):
             requests = [Request("clip", text)]  # they asked about what they copied; read it
         elif not requests and _SECURITY.search(text):
             requests = [Request("security", text)]  # a safety ask the model fumbled; sweep anyway
+        elif not requests and _ERRAND.search(text) and _TRANSACT.search(text):
+            requests = [Request("errand", text)]  # do something on a named web page → prep-and-park
         elif not requests and _SCREEN_JOB.search(text):
             requests = [Request("screen", text)]  # it refused a real job; offer it anyway
         elif not requests and _ERRAND.search(text):
@@ -438,6 +468,12 @@ class Mind(threading.Thread):
         if not url:
             self._voice.say(ERRAND_NO_URL_LINE)
             return
+        if _TRANSACT.search(user_text) or _TRANSACT.search(question):
+            self._prep_errand(question or user_text, url)  # do something on the page, then park
+        else:
+            self._read_errand(url, question)  # just read it and answer
+
+    def _read_errand(self, url: str, question: str) -> None:
         self._voice.say(ERRAND_WORKING_LINE)  # loading a page takes a few seconds; cover it
         try:
             title, text = self._read_web(url)
@@ -460,6 +496,26 @@ class Mind(threading.Thread):
             return
         for sentence in sentences or ["That page is useless. Nothing worth reading on it."]:
             self._voice.say(sentence)
+
+    def _prep_errand(self, task: str, url: str) -> None:
+        """Set things up on a page (search, filter, add-to-cart, fill) and PARK before any commit."""
+        self._voice.say(ERRAND_PREP_LINE)
+        try:
+            with self._open_session() as session:
+                errand = self._run_errand(task, url, session=session, propose=self._errand_step)
+        except browser.CannotBrowse as problem:
+            self._voice.say(str(problem))
+            return
+        except Exception:
+            log.exception("web errand loop failed")
+            self._voice.say(ERRAND_BROKE_LINE)
+            return
+        if errand.pending is not None:
+            try:
+                errands.save_parked(self._path.parent, errand)  # memory.json lives in ZIB_HOME
+            except Exception:
+                log.warning("could not save the parked errand", exc_info=True)
+        self._voice.say(parked_line(errand))
 
     def _do_checkup(self, user_text: str) -> None:
         if not _SECURITY.search(user_text):

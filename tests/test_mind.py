@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from zib import browser
+from zib import browser, gate
 from zib import mind as mind_module
 from zib import security as sec
 from zib.claude import NotSignedIn, Request
@@ -623,3 +623,55 @@ def test_a_failed_page_load_is_spoken(tmp_path):
     mind.hear("check https://example.com")
     finish(mind)
     assert "Couldn't load that page." in voice.said
+
+
+class _NullSession:
+    """Stands in for a real browser session in prep-errand tests (opens nothing)."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_a_transactional_errand_runs_the_prep_loop_and_announces_the_park(tmp_path):
+    parked = gate.ParkedErrand("add airpods to my cart on shop.com", "https://shop.test",
+                               ("clicked Add to cart",), gate.Action("click", target="Place order"), "committed")
+    calls = []
+
+    def fake_run(task, url, **kw):
+        calls.append((task, url))
+        return parked
+
+    mind, voice, _ = make(tmp_path, run_errand=fake_run,
+                          open_session=lambda: _NullSession(), errand_step=lambda *a: None)
+    mind.hear("add airpods to my cart on shop.com")
+    finish(mind)
+    assert calls and calls[0][1] == "https://shop.com"
+    assert mind_module.ERRAND_PREP_LINE in voice.said
+    assert mind_module.parked_line(parked) in voice.said
+    assert (tmp_path / "errands").exists()  # the parked record was saved for review
+
+
+def test_a_prep_errand_with_nothing_to_approve_saves_no_record(tmp_path):
+    done = gate.ParkedErrand("fill out the form on shop.test", "https://shop.test",
+                             ("typed name",), None, "done")
+    mind, voice, _ = make(tmp_path, run_errand=lambda task, url, **kw: done,
+                          open_session=lambda: _NullSession(), errand_step=lambda *a: None)
+    mind.hear("fill out the signup form on shop.com")
+    finish(mind)
+    assert mind_module.parked_line(done) in voice.said
+    assert not (tmp_path / "errands").exists()
+
+
+def test_reading_a_page_does_not_trigger_the_prep_loop(tmp_path):
+    ran = []
+    mind, _, _ = make(tmp_path,
+                      read_web=lambda url: ("Example", "the cat sat on the mat"),
+                      web_errand=lambda q, c, m: ["A cat."],
+                      run_errand=lambda *a, **k: ran.append(1) or None,
+                      open_session=lambda: _NullSession())
+    mind.hear("read https://example.com and tell me what it says")
+    finish(mind)
+    assert ran == []  # a plain read never enters the prep loop

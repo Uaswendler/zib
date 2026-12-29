@@ -95,6 +95,24 @@ def test_notice_stays_quiet_on_skip(monkeypatch):
     assert brain.notice("IMG", Memory(), "their screen") == []
 
 
+def test_errand_step_takes_the_control_name_from_the_page_not_the_model(monkeypatch):
+    # The model returns a ref; the real control name/href come from the page, so a page that
+    # mislabels a button cannot sneak a COMMIT past the gate.
+    monkeypatch.setattr(brain, "_post", _json_post(json.dumps({"kind": "click", "ref": "2"})))
+    observation = {"url": "https://shop.test", "text": "checkout page", "elements": [
+        {"ref": "2", "role": "button", "name": "Place order", "href": "", "kind": ""}]}
+    action = brain.errand_step("buy it", observation, ())
+    assert action.kind == "click"
+    assert action.ref == "2"
+    assert action.target == "Place order"  # from the page element, not from the model
+
+
+def test_errand_step_survives_unparseable_model_output(monkeypatch):
+    monkeypatch.setattr(brain, "_post", _json_post("not json at all"))
+    action = brain.errand_step("x", {"url": "", "text": "", "elements": []}, ())
+    assert action.kind == "give_up"
+
+
 def test_system_prompt_reflects_how_long_they_have_known_each_other():
     fresh = system_prompt(Memory(days_known=0), today="Mon")
     assert "just met" in fresh.lower()

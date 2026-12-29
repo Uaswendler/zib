@@ -61,3 +61,18 @@ def test_fetch_page_without_playwright_gives_a_clean_message(monkeypatch):
     with pytest.raises(CannotBrowse) as error:
         browser.fetch_page("https://example.com")
     assert "install" in str(error.value).lower()
+
+
+def test_session_without_playwright_gives_a_clean_message(monkeypatch):
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name.startswith("playwright"):
+            raise ImportError("no playwright here")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(CannotBrowse) as error:
+        with browser.Session():
+            pass
+    assert "install" in str(error.value).lower()
