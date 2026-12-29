@@ -5,13 +5,15 @@ import time
 from typing import NamedTuple
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QLineEdit, QWidget
+
+from zib import body
 
 WIDTH, HEIGHT = 320, 430
 BUBBLE = QRectF(10, 8, 300, 132)
 CENTER = QPointF(160, 262)
-INK = QColor("#17171c")
+INK = body.INK
 BUBBLE_SECONDS = 6.0
 FRAME_MS = 33
 STATUS = {"waking": "waking up...", "thinking": "thinking...", "nap": "napping", "deaf": "mic off", "idle": ""}
@@ -291,35 +293,9 @@ class Face(QWidget):
         painter.drawEllipse(spot, 3.5, 3.5)
 
     def _draw_body(self, painter: QPainter, now: float) -> None:
-        x, y = CENTER.x(), CENTER.y()
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 45))
-        painter.drawEllipse(QPointF(x, y + 118), 52, 7)
-        painter.setPen(QPen(INK, 3, Qt.SolidLine, Qt.RoundCap))
-        sway = math.sin(now * 3) * 5 + self._mouth * 6
-        stalk = QPainterPath(QPointF(x + 8, y - 70))
-        stalk.quadTo(x + 14, y - 92, x + 26 + sway, y - 98)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawPath(stalk)
         is_off = self.is_deaf or self.state == "nap"
-        light = "#9aa0a6" if is_off else "#5ad469" if self._hearing > 0.25 else "#e4572e"
-        size = 7 if is_off else 7 + self._hearing * 4
-        painter.setBrush(QColor(light))
-        painter.drawEllipse(QPointF(x + 28 + sway, y - 100), size, size)
-        anger = max(0.0, -self._shown_mood)
-        shade = QRadialGradient(QPointF(x - 20, y - 40), 130)
-        shade.setColorAt(0, QColor(255, int(255 - 40 * anger), int(255 - 50 * anger)))
-        shade.setColorAt(1, QColor(222, int(222 - 70 * anger), int(230 - 80 * anger)))
-        painter.setBrush(shade)
-        for side in (-1, 1):
-            painter.drawRoundedRect(QRectF(x + side * 20 - 11, y + 90, 22, 26), 10, 10)
-            painter.save()
-            painter.translate(x + side * 36, y + 42)
-            painter.rotate(-side * (24 + anger * 45 + self._mouth * 25))
-            painter.drawRoundedRect(QRectF(-8, 0, 16, 40), 8, 8)
-            painter.restore()
-        painter.drawRoundedRect(QRectF(x - 38, y + 20, 76, 84), 34, 34)
-        painter.drawEllipse(QPointF(x, y - 14), 76, 60)
+        body.draw_body(painter, CENTER.x(), CENTER.y(),
+                       body.pose_for(now, self._mouth, self._shown_mood, self._hearing, is_off))
 
     def _draw_face(self, painter: QPainter, now: float) -> None:
         x, y = CENTER.x(), CENTER.y()
@@ -341,12 +317,7 @@ class Face(QWidget):
                     height *= (1 - emote.lid * 0.4)
                     width *= (1 - emote.lid * 0.2)
                 center = QPointF(eye.x(), eye.y() + 4.2 * max(0.0, emote.lid))  # droopy eyes sit lower
-                painter.setBrush(INK)
-                painter.setPen(Qt.NoPen)
-                painter.drawEllipse(center, width, height)
-                painter.setBrush(Qt.white)
-                dot = 3.5 * emote.pupil
-                painter.drawEllipse(center + QPointF(-3, -6), dot, dot)
+                body.draw_eye(painter, center, width, height, emote.pupil)
             painter.setPen(QPen(INK, 4, Qt.SolidLine, Qt.RoundCap))
             tip = emote.brow_tilt * 10
             raised = emote.brow_lift + (emote.smirk * 5 if side == 1 else -emote.smirk * 1.5)
