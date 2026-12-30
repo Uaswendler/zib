@@ -194,6 +194,15 @@ function Find-Ollama {
   if ($found) { return $found.Source }
 }
 
+function Close-OllamaWindow {
+  # A fresh Ollama opens a welcome window over everything. Closing it leaves its server running.
+  foreach ($try in 1..15) {
+    $open = @(Get-Process "ollama app" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+    if ($open) { foreach ($app in $open) { try { $null = $app.CloseMainWindow() } catch { Write-Verbose "Ollama closed first: $_" } }; return }
+    Start-Sleep 1
+  }
+}
+
 function Install-Ollama {
   if ($DryRun) { Write-Output "RUN Ollama installer, if it is missing"; return }
   if (Find-Ollama) { return }
@@ -210,18 +219,36 @@ function Install-Ollama {
     foreach ($try in 1..15) { if (Test-Ollama) { break }; Start-Sleep 1 }
   } finally { Remove-Item $setup -ErrorAction SilentlyContinue }
   if (-not (Find-Ollama)) { throw "Ollama did not install. Get it from https://ollama.com, then run this again." }
+  Close-OllamaWindow
+}
+
+function Wake-Brain($plan) {
+  # The first load on a PC can take minutes. Get it over with now, not while someone waits for his first words.
+  # Asking through Zib's own code loads it with his settings, and shows that he can really talk to it.
+  if ($DryRun) { Write-Output "RUN say hi to $($plan.model)"; return }
+  Write-Host "Waking him up for the first time. This can take a few minutes."
+  $hello = "import os, sys; os.environ.update(ZIB_HOME=os.getcwd(), ZIB_MODEL=sys.argv[1], ZIB_CAREFUL=sys.argv[2]); " +
+           "from zib import brain; from zib.memory import Memory; " +
+           "sys.exit(0 if list(brain.reply(Memory(), (dict(role='user', content='hi'),))) else 1)"
+  Push-Location $ZibHome
+  try { Run (Join-Path $ZibHome "venv\Scripts\python.exe") @("-c", $hello, $plan.model, "$([int]($plan.model -ne $BIG_BRAIN))") }
+  catch { Write-Warning "His brain downloaded but did not answer, so he may not work yet. Restart your PC, then start him." }
+  finally { Pop-Location }
 }
 
 function Install-Brain($plan) {
-  if ($DryRun) { Run "ollama" @("pull", $plan.model); return }
+  if ($DryRun) { Run "ollama" @("pull", $plan.model); Wake-Brain $plan; return }
   $ollama = Find-Ollama; $server = $null
   if (-not (Test-Ollama)) {
     $server = Start-Process $ollama -ArgumentList "serve" -WindowStyle Hidden -PassThru
     foreach ($try in 1..30) { if (Test-Ollama) { break }; Start-Sleep 1 }
   }
-  try { Run $ollama @("pull", $plan.model) }
+  try { Run $ollama @("pull", $plan.model); Wake-Brain $plan }
   catch { throw "Could not download $($plan.model). If you already had Ollama, update it from https://ollama.com, then run this again. ($_)" }
-  finally { if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue } }
+  finally {
+    # /T: the loaded brain is a separate program that would otherwise stay in memory
+    if ($server -and -not $server.HasExited) { & taskkill.exe /PID $server.Id /T /F | Out-Null }
+  }
 }
 
 function Write-Launcher($plan) {

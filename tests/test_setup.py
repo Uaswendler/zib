@@ -85,7 +85,7 @@ def test_a_dry_run_does_every_step_in_order_and_touches_nothing(tmp_path):
     home = tmp_path / "My Zib"
     out = run("-DryRun", "-ZibHome", str(home), "-PretendCard", "RTX 4060,8188")
     steps = ["uv installer", f"copy {REPO / 'zib'} to {home / 'zib'}", "--python 3.11", "requirements.txt", "C++ files", "playwright install chromium",
-             "'base.en'", "torch==2.11.0+cpu", "requirements-tts.txt", "kokoro_worker.py --download", "Ollama installer", "ollama pull qwen3.5:9b",
+             "'base.en'", "torch==2.11.0+cpu", "requirements-tts.txt", "kokoro_worker.py --download", "Ollama installer", "ollama pull qwen3.5:9b", "say hi to qwen3.5:9b",
              "import zib.app", "WRITE start-zib.cmd"]
     places = [out.index(step) for step in steps]
     assert places == sorted(places) and not home.exists()
