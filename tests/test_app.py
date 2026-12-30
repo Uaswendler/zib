@@ -382,3 +382,24 @@ def test_he_can_draft_posts_and_open_the_list(qt, make_zib, monkeypatch, tmp_pat
     zib.mind._posts.hear("show my drafts")
     wait_until(qt, lambda: zib._drafts_window is not None and zib._drafts_window.isVisible())
     zib._drafts_window.close()
+
+
+def test_posting_is_off_limits_while_claude_has_the_mouse(qt, make_zib, monkeypatch):
+    zib = _ready_zib(qt, make_zib)
+    assert not zib._poster._is_blocked()
+    zib.claude.is_busy, zib.claude.kind = True, "screen"
+    assert zib._poster._is_blocked()
+
+
+def test_a_failed_off_switch_is_said_out_loud(qt, make_zib, monkeypatch):
+    zib = _ready_zib(qt, make_zib)
+    told = []
+    monkeypatch.setattr(app_module, "warn", told.append)
+
+    def fail(*args):
+        raise app_module.CannotPost("It's still on.")
+    monkeypatch.setattr(zib._poster, "set_on", fail)
+    monkeypatch.setattr(zib._poster, "disconnect", fail)
+    zib._toggle_posting()
+    zib._disconnect_bluesky()
+    assert told == ["It's still on.", "It's still on."]

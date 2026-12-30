@@ -12,7 +12,9 @@ from PySide6.QtWidgets import (
 
 from zib import antivirus, browser, errands, firewall, gaming, link, security, server
 from zib.busy import Busy, BusyWall
+from zib.connect import ConnectDialog, warn
 from zib.drafts import DraftsDialog
+from zib.poster import CannotPost, Poster
 from zib.posts import Drafts, Posts
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import Ears, is_for_zib
@@ -145,6 +147,7 @@ class Zib:
         self._link = link.Link()
         busy = self._busy = Busy(self.bridge.job.emit)
         self._drafts, self._drafts_window = Drafts(POSTS_FILE), None
+        self._poster = Poster(HOME, is_blocked=lambda: self.claude.is_busy and self.claude.kind == "screen")
         self._claude_labels: dict[int, int] = {}  # which label belongs to which request, by its id()
         self.mind = Mind(MEMORY_FILE, self.voice, self.bridge.state.emit, self.bridge.mood.emit,
                          start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
@@ -451,11 +454,30 @@ class Zib:
 
     def _show_drafts(self) -> None:
         if self._drafts_window is None:
-            self._drafts_window = DraftsDialog(self._drafts, self._app.clipboard().setText)
+            self._drafts_window = DraftsDialog(self._drafts, self._app.clipboard().setText, self._poster)
         self._drafts_window.reload()
         self._drafts_window.show()
         self._drafts_window.raise_()
         self._drafts_window.activateWindow()
+
+    def _toggle_posting(self) -> None:
+        try:
+            self._poster.set_on(not self._poster.is_on)
+        except CannotPost as problem:
+            warn(str(problem))
+            return
+        self.face.say("Posting's on. You still press the button." if self._poster.is_on else "Posting's off.")
+
+    def _connect_bluesky(self) -> None:
+        window = ConnectDialog(self._poster)
+        window.exec()
+        window.deleteLater()
+
+    def _disconnect_bluesky(self) -> None:
+        try:
+            self._poster.disconnect()
+        except CannotPost as problem:
+            warn(str(problem))
 
     def _show_parked(self) -> None:
         ParkedErrandsDialog(errands.load_parked(HOME), self._finish_errand,
@@ -536,6 +558,11 @@ class Zib:
         menu.addAction("Things Claude Code made", self._open_projects)
         menu.addAction("Windows microphone settings", lambda: QDesktopServices.openUrl(QUrl("ms-settings:sound")))
         menu.addAction("Post drafts...", self._show_drafts)
+        if self._poster.account:
+            menu.addAction(f"Let me post to Bluesky ({'on' if self._poster.is_on else 'off'})", self._toggle_posting)
+            menu.addAction(f"Disconnect Bluesky ({self._poster.account})", self._disconnect_bluesky)
+        else:
+            menu.addAction("Connect Bluesky...", self._connect_bluesky)
         menu.addSeparator()
         menu.addAction("Quit", self.quit)
         menu.exec(position)

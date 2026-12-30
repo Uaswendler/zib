@@ -35,7 +35,7 @@ NONE_LINE = "There aren't any drafts. Tell me what to write about."
 SHOWING_LINE = "There. Your drafts."
 NO_SUCH_LINE = "I didn't write that many."
 TOO_LONG_LINE = "It's too long for that site, so cut it down before you use it."
-NO_POSTING_LINE = "I only write them. You do the posting. Say show my drafts and copy the one you like."
+NO_POSTING_LINE = "I don't post on your word alone. Say show my drafts, and press the button yourself."
 
 _SITES = {"x": "X", "twitter": "X", "tweet": "X", "instagram": "Instagram", "insta": "Instagram", "facebook": "Facebook",
           "linkedin": "LinkedIn", "linked in": "LinkedIn", "tiktok": "TikTok", "tik tok": "TikTok", "threads": "Threads",
@@ -95,6 +95,7 @@ class Draft:
     site: str = ""
     made: float = 0.0
     is_ready: bool = False  # the user approved it
+    posted: str = ""        # where it was posted, once it was
 
 
 def limit_for(site: str) -> int:
@@ -185,7 +186,7 @@ class Drafts:
             os.replace(self._path, self._aside())
             return (), False
         good = [item for item in items if isinstance(item, dict) and isinstance(item.get("id"), str)
-                and all(isinstance(item.get(key, ""), str) for key in ("topic", "site")) and isinstance(item.get("text"), str)]
+                and all(isinstance(item.get(key, ""), str) for key in ("topic", "site", "posted")) and isinstance(item.get("text"), str)]
         fields = Draft.__dataclass_fields__
         return tuple(Draft(**{key: value for key, value in item.items() if key in fields}) for item in good), len(good) < len(items)
 

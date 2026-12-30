@@ -7,6 +7,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout
 
+from zib.connect import Background, confirm_post
+from zib.poster import CannotPost, Poster
 from zib.posts import Draft, Drafts, limit_for
 
 log = logging.getLogger("zib.drafts")
@@ -16,8 +18,13 @@ CLOSE_ANYWAY = "Couldn't save your last edit. Copy it if you need it, then close
 
 
 class DraftsDialog(QDialog):
-    def __init__(self, drafts: Drafts, copy: Callable[[str], None]) -> None:
+    def __init__(self, drafts: Drafts, copy: Callable[[str], None], poster: Poster | None = None,
+                 confirm: Callable[[str, str], bool] | None = None) -> None:
         super().__init__()
+        self._poster, self._confirm = poster, confirm or (lambda text, account: confirm_post(text, account, self))
+        self._sending: Draft | None = None  # the one being posted right now
+        self._work = Background(self)
+        self._work.finished.connect(self._sent)
         self._drafts, self._copy = drafts, copy
         self._shown: Draft | None = None  # the one in the box, as last saved
         self._has_warned = False  # about closing with an edit that would not save
@@ -28,15 +35,18 @@ class DraftsDialog(QDialog):
         self._count, self._told = QLabel(), QLabel()
         self._told.setWordWrap(True)
         self._approve = QPushButton("Approve and copy", clicked=self._approved)
+        self._post = QPushButton("Post to Bluesky...", clicked=self._post_pressed)
+        self._post.setFocusPolicy(Qt.NoFocus)  # mouse only: Zib can press keys
+        self._post.setVisible(poster is not None)
         self._delete = QPushButton("Delete", clicked=self._deleted)
         layout, buttons = QVBoxLayout(self), QHBoxLayout()
-        intro = QLabel("Zib never posts anything. Approve a draft to copy it, then paste it where you want it. "
+        intro = QLabel("Zib never posts by himself. Approve a draft to copy it and paste it anywhere, or post it to Bluesky with the button. "
                        "He learns your style from the ones you approve. Check the facts first: he can make things up. "
                        "Fill in anything in [brackets].")
         intro.setWordWrap(True)
         for widget in (intro, self._list, self._text, self._count, self._told):
             layout.addWidget(widget)
-        for button in (self._approve, self._delete):
+        for button in (self._approve, self._post, self._delete):
             button.setAutoDefault(False)
             buttons.addWidget(button)
         layout.addLayout(buttons)
@@ -65,7 +75,7 @@ class DraftsDialog(QDialog):
     def _item(draft: Draft) -> QListWidgetItem:
         text = " ".join(draft.text.split())
         preview = text[:PREVIEW_LETTERS] + ("..." if len(text) > PREVIEW_LETTERS else "")
-        item = QListWidgetItem(f"{'Approved: ' if draft.is_ready else ''}{f'[{draft.site}] ' if draft.site else ''}{preview}")
+        item = QListWidgetItem(f"{'Posted: ' if draft.posted else 'Approved: ' if draft.is_ready else ''}{f'[{draft.site}] ' if draft.site else ''}{preview}")
         item.setToolTip(f"About: {draft.topic}")
         item.setData(Qt.UserRole, draft)
         if draft.is_ready:
@@ -102,6 +112,7 @@ class DraftsDialog(QDialog):
         self._text.setPlainText(self._shown.text if self._shown else "")
         for widget in (self._text, self._approve, self._delete):
             widget.setEnabled(self._shown is not None)
+        self._allow_posting()
 
     def _keep_edit(self) -> bool:
         """Save what is in the box; False if that failed. An emptied box is ignored: Delete is the way to lose a draft."""
@@ -133,6 +144,51 @@ class DraftsDialog(QDialog):
         self._copy(text)
         self.reload()
         self._told.setText("Copied. Paste it wherever you're posting it.")
+
+    @property
+    def _is_posting(self) -> bool:
+        return self._sending is not None
+
+    def _allow_posting(self) -> None:
+        self._post.setEnabled(self._shown is not None and not self._shown.posted and not self._is_posting)
+
+    def _post_pressed(self) -> None:
+        """Ask with the exact words, then post those words and no others."""
+        text = self._text.toPlainText().strip()
+        if self._shown is None or self._is_posting or not self._keep_edit():
+            return
+        draft = self._shown
+        try:
+            problem = self._poster.problem_with(draft.id, text)
+        except CannotPost as reason:
+            problem = str(reason)
+        if problem:
+            self._told.setText(problem)
+            return
+        if not self._confirm(text, self._poster.account):
+            return
+        self._sending = replace(draft, text=text)
+        self._allow_posting()
+        self._told.setText("Posting...")
+        poster = self._poster  # the thread must not hold this window
+        self._work.start(lambda: poster.post(draft.id, text))
+
+    def _sent(self, url: str | None, problem: str) -> None:
+        sent, self._sending = self._sending, None
+        if problem:
+            self._told.setText(problem)
+            self._allow_posting()
+            return
+        if self._keep_edit():  # they may have typed on while it was going out
+            saved = self._try(lambda: next((d for d in self._drafts.all() if d.id == sent.id), None))
+            if saved is not None:
+                marked = replace(saved, posted=url, is_ready=True)
+                self._try(lambda: self._drafts.keep(marked))
+                if self._shown is not None and self._shown.id == sent.id:
+                    self._shown = marked
+            self.reload()
+        self._told.setTextFormat(Qt.PlainText)
+        self._told.setText(f"Posted: {url}")
 
     def _deleted(self) -> None:
         if self._shown is None or self._try(lambda: self._drafts.remove(self._shown.id) or True) is None:
