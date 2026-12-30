@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from zib import antivirus, browser, errands, firewall, gaming, security, server
+from zib import antivirus, browser, errands, firewall, gaming, link, security, server
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import Ears, is_for_zib
 from zib import brain
@@ -138,12 +138,13 @@ class Zib:
         self.voice = Voice(self.bridge.said.emit, self.bridge.level.emit)
         self._watchguard, self._intrusion = security.Watchguard(), security.Intrusion()
         self._threats, self._scanner = antivirus.ThreatWatch(), antivirus.Scanner()
+        self._link = link.Link()
         self.mind = Mind(MEMORY_FILE, self.voice, self.bridge.state.emit, self.bridge.mood.emit,
                          start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
                          act=self.hands.do, see=self.eyes.look, vision=brain.look,
                          see_screen=self.screen.grab, read_screen=brain.read_screen,
                          notice=brain.notice, guard_scan=self._guard_scan, start_scan=self._scanner.start,
-                         wall=firewall.Firewall())
+                         wall=firewall.Firewall(), link=self._link)
         self.claude = Claude(self._claude_done)
         self.ears = Ears(self._heard, self._is_talking, self.bridge.hearing.emit, self._kept_talking,
                          lambda: self.mind.is_waiting_for_yes)
@@ -207,6 +208,7 @@ class Zib:
         if "brain" not in problems:
             self.mind.greet()
         self.mind.start()
+        threading.Thread(target=self._link.watch, args=(self.mind.claude_wrote,), name="claude-link", daemon=True).start()
 
     def _start_claude(self, request: Request) -> bool:
         is_started = self.claude.start(request)
@@ -539,8 +541,9 @@ def main() -> int:
     HOME.mkdir(parents=True, exist_ok=True)
     if sys.stderr is None:  # started without a console window
         sys.stdout = sys.stderr = open(HOME / "console.log", "w", encoding="utf-8")
-    logging.basicConfig(filename=LOG_FILE, filemode="w", level=logging.INFO, encoding="utf-8",
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    log_file = logging.FileHandler(LOG_FILE, mode="w", encoding="utf-8")
+    log_file.setFormatter(link.OneRecordPerLine("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[log_file])
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     lock = QLockFile(str(LOCK_FILE))

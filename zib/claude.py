@@ -15,7 +15,7 @@ from zib.hands import is_command_window_in_front
 from zib.leash import Leash
 from zib.paths import CLAUDE_DATA, SCREEN_CONFIG, USAGE_FILE, WORKSHOP
 
-DAILY_LIMITS = {"ask": 40, "code": 8, "screen": 15}
+DAILY_LIMITS = {"ask": 40, "code": 8, "screen": 15, "message": 20}
 TIMEOUT_SECONDS = {"ask": 120, "code": 1200, "screen": 600}
 SCREEN_TOOLS = ("App", "Screenshot", "Snapshot", "Click", "Type", "Scroll", "Move", "Shortcut", "Wait", "MultiSelect", "MultiEdit")
 BLOCKED_SCREEN_TOOLS = ("PowerShell", "FileSystem", "Registry", "Process", "Clipboard", "Scrape", "Notification")

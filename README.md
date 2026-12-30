@@ -46,6 +46,7 @@ His face shows real, distinct emotions — driven by his mood and what's happeni
 - 🛡️ **Guards your PC** — defensive-only security: on-demand checkups (antivirus, firewall, updates, RDP…), virus scans run by Microsoft Defender ("scan my PC", "scan my downloads"), firewall blocks ("block Steam from the internet", after your yes and Windows' own prompt), and a background watch for threats Defender finds, new open ports, USB drives and accounts. He never attacks, turns protection off, opens a port, or undoes a block he didn't make.
 - 📋 **Clipboard sidekick** — "what does this mean?", "translate this" — he reads what you copied and answers (locally).
 - 🌐 **Runs web errands** — point him at a link and he reads it for you, or sets things up: searches, fills a cart, then stops before anything that buys, sends or logs in. You press the last button, or approve that one press. He's built not to type passwords or card numbers.
+- 💬 **Talks to your Claude Code chat** — "tell Claude the block failed" leaves a message in a private folder on this PC; a chat running `python -m zib.link wait` gets it, and `python -m zib.link say` makes Zib read out the reply. Messages carry only your words and safe log lines, and replies are only ever spoken.
 - 😤 **Expressive face** — the emotions above.
 - 🧰 **Can act** — open apps and sites, control volume/media, and (optionally) hand harder jobs to Claude Code.
 - 💤 **Stays out of the way** — auto-naps to free your GPU when you launch a full-screen game, wakes when you're back.

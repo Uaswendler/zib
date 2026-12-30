@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from zib import antivirus, brain, browser, clipboard, errands, firewall, gate, memory as store, mood, reminders as rem, security as sec
+from zib import antivirus, brain, browser, clipboard, errands, firewall, gate, link as letters, memory as store, mood, reminders as rem, security as sec
 from zib.claude import CommandWindowOpened, LimitReached, NotSignedIn, Request, ScreenControlMissing
 from zib.eyes import CannotSee
 from zib.screen import CannotSeeScreen
@@ -193,7 +193,7 @@ class Mind(threading.Thread):
                  guard_scan: Callable[[], list[str]] = lambda: [],
                  start_scan: Callable[[antivirus.Target, Callable[[list[str]], None]], bool] = lambda target, done: False,
                  in_background: Callable[[Callable[[], None]], None] = antivirus.in_background,
-                 wall: firewall.Firewall | None = None,
+                 wall: firewall.Firewall | None = None, link=None,
                  clip: Callable[[str, str, store.Memory], list[str]] = brain.clip,
                  read_clipboard: Callable[[], str] = clipboard.read_text,
                  read_web: Callable[[str], tuple[str, str]] = browser.read_page,
@@ -211,7 +211,7 @@ class Mind(threading.Thread):
         self._see_screen, self._read_screen = see_screen, read_screen
         self._notice_fn = notice
         self._checkup, self._guard_scan, self._start_scan = checkup, guard_scan, start_scan
-        self._wall = wall
+        self._wall, self._link = wall, link
         self._clip, self._read_clipboard = clip, read_clipboard
         self._read_web, self._web_errand = read_web, web_errand
         self._run_errand, self._errand_step, self._open_session = run_errand, errand_step, open_session
@@ -247,6 +247,13 @@ class Mind(threading.Thread):
     def claude_done(self, request: Request, outcome: str | Exception) -> None:
         self._inbox.put(("claude", (request, outcome)))
 
+    def claude_wrote(self, text: str) -> None:
+        self._inbox.put(("letter", text))
+
+    def _do_letter(self, text: str) -> None:  # spoken only; a yes to Claude must not approve Zib's older offer
+        is_open, self._offered = self.is_waiting_for_yes, None
+        self._report(letters.reply_lines(text, is_open), "(Claude wrote back.)", letters.SAID_NOTE)
+
     def greet(self) -> None:
         self._inbox.put(("greet", None))
 
@@ -271,7 +278,7 @@ class Mind(threading.Thread):
 
     @property
     def is_waiting_for_yes(self) -> bool:
-        return self._offered is not None
+        return self._offered is not None and time.monotonic() - self._offered_at <= OFFER_SECONDS
 
     def seconds_since_chat(self) -> float:
         return time.monotonic() - self._last_chat
@@ -326,9 +333,11 @@ class Mind(threading.Thread):
 
         self._update(react)
         self._has_pestered = False
-        offered, self._offered = self._offered, None
-        if time.monotonic() - self._offered_at > OFFER_SECONDS:
-            offered = None
+        offered, self._offered = self._offered if self.is_waiting_for_yes else None, None
+        sent = self._link.hear(text) if self._link else None
+        if sent:  # passed on whole before any yes or no: "tell Claude yes, block it" approves nothing here
+            self._report([sent], text, letters.HANDLED_NOTE)
+            return
         if offered and (_YES.fullmatch(text) or firewall.is_yes(text, offered)):
             if isinstance(offered, firewall.Job):
                 self._change_wall(offered)

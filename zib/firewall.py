@@ -82,37 +82,37 @@ class Reply:
 # ---- what the user asked for ------------------------------------------------------------------
 
 _YES = r"(?:yes|yeah|yep|yup|sure)"
-_LEAD = (rf"^\W*(?:(?:{NAMES}|{_YES}|hey|yo|ok|okay|alright|all right|so|well|um|uh|oh|actually|please|now|just|then|let'?s|go ahead and|go|i said|"
+LEAD = (rf"^\W*(?:(?:{NAMES}|{_YES}|hey|yo|ok|okay|alright|all right|so|well|um|uh|oh|actually|please|now|just|then|let'?s|go ahead and|go|i said|"
          r"(?:can|could|will|would) you|can we|i wanna|(?:i want|i need|i'?d like|i would like)(?: you)? to)\W+)*")
 _NET = r"(?:(?:the|my) )?(?:internet|network|web|online|wi-?fi|(?:windows )?firewall)(?: access)?"
 _END = r"(?:\W+(?:please|now|right now|again|for me|zib|thanks|completely|entirely))*(?:,\s*(?:" + NAMES + r"))?\W*$"
 _THING = r"(?P<name>.+?)"
 _USING = r"(?:(?:using|accessing|reaching|connecting to|getting on to|getting on|getting|going|talking to)\s+)"
-_BLOCK = tuple(re.compile(_LEAD + form + _END, re.I) for form in (
+_BLOCK = tuple(re.compile(LEAD + form + _END, re.I) for form in (
     rf"(?P<verb>block|ban)\s+(?:{_NET}\s+(?:for|to|from|on)\s+){_THING}",
     rf"(?P<verb>block|ban|cut off|cut|kill)\s+{_THING}(?:'s|s')\s+{_NET}",
     rf"(?P<verb>block|ban)\s+{_THING}\s+(?:from|off|of|in|with|on)\s+{_USING}?{_NET}",
     # "keep Chrome on the internet" is the opposite of a block, so these need "off", "from" or "using".
     rf"(?P<verb>cut off|cut|stop|keep|prevent|disconnect)\s+{_THING}\s+(?:(?:off\s+)?from\s+{_USING}?|off\s+(?:of\s+)?|{_USING}){_NET}",
 ))
-_BARE_BLOCK = re.compile(rf"{_LEAD}block\s+{_THING}{_END}", re.I)
-_UNBLOCK = tuple(re.compile(_LEAD + form + _END, re.I) for form in (
+_BARE_BLOCK = re.compile(rf"{LEAD}block\s+{_THING}{_END}", re.I)
+_UNBLOCK = tuple(re.compile(LEAD + form + _END, re.I) for form in (
     rf"unblock\s+{_THING}(?:\s+(?:from|on|in)\s+{_NET})?",
     rf"(?:let|allow)\s+{_THING}\s+(?:to\s+)?(?:(?:back|go|get|use|access|through|on|onto|to|past)\s+)+{_NET}",
 ))
 _THE_FIREWALL = r"(?:(?:all|of|my|the|windows|defender)\s+)*firewall\b"
 _NEVER = re.compile(
-    _LEAD + rf"(?:(?:disable|kill|reset|pause|bypass|delete|remove|stop|lower|uninstall)\s+{_THE_FIREWALL}"
+    LEAD + rf"(?:(?:disable|kill|reset|pause|bypass|delete|remove|stop|lower|uninstall)\s+{_THE_FIREWALL}"
     rf"|(?:turn|switch|shut|take)\s+(?:off|down)\s+{_THE_FIREWALL}|(?:turn|switch|shut|take)\s+{_THE_FIREWALL}\s+(?:off|down)\b|open (?:up )?(?:(?:a|an|the|some|my|firewall) )*ports?\b)", re.I)
 _LIST = re.compile(
-    _LEAD + r"(?:(?:what|who|which|anything|list|show|tell me what)\b.*\bblocked(?: (?:right now|from .*|by .*|in .*|apps?|programs?))?"
+    LEAD + r"(?:(?:what|who|which|anything|list|show|tell me what)\b.*\bblocked(?: (?:right now|from .*|by .*|in .*|apps?|programs?))?"
     r"|(?:is|are) (?P<name>.+?) (?:still |being )?blocked(?: (?:from|by|in|on) .*)?)\W*$", re.I)
 _ABOUT_BLOCKS = re.compile(  # words that make it plainly about Zib's blocks, not a blocked sink
     r"\b(?:(?:have|did|are|do) you (?:still )?block(?:ed|ing)?|blocked (?:apps?|programs?)|(?:apps?|programs?) (?:are |is |have |did |you )*blocked|"
     r"internet|firewall|what(?:'s| is) blocked)\b", re.I)
 _EVERYTHING = re.compile(r"(?:everything|all|all of (?:them|it)|them all|all (?:the |my )?(?:apps|programs))", re.I)
 _WEBSITE = re.compile(r"(?:https?://)?(?:[a-z0-9-]+\.)+(?!exe\b)[a-z]{2,}(?:/\S*)?", re.I)
-_SAME_THING = re.compile(rf"{_LEAD}(?:block|cut) (?:it|that)(?: off)?(?: from {_NET})?{_END}", re.I)
+_SAME_THING = re.compile(rf"{LEAD}(?:block|cut) (?:it|that)(?: off)?(?: from {_NET})?{_END}", re.I)
 _SAYS_YES = re.compile(rf"^\W*{_YES}\b", re.I)
 _DRIVE_PATH = re.compile(r"[a-z]:[\\/]", re.I)
 
@@ -136,7 +136,7 @@ def parse_order(text: str) -> Order | None:
     for pattern in _UNBLOCK:
         if found := pattern.search(text):
             name = _tidy(found["name"])
-            is_sure = bool(_EVERYTHING.fullmatch(name) or re.search(rf"\bfirewall\b|{_LEAD}unblock\b.*\binternet\b", text, re.I))
+            is_sure = bool(_EVERYTHING.fullmatch(name) or re.search(rf"\bfirewall\b|{LEAD}unblock\b.*\binternet\b", text, re.I))
             return Order("unblock", name, is_sure)
     for pattern in (*_BLOCK, _BARE_BLOCK):
         found = pattern.search(text)
