@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from zib.paths import CUDA_LIBRARIES
+from zib.paths import CUDA_LIBRARIES, SPEECH_ON_CPU
 
 SAMPLE_RATE = 16000
 BLOCK = 480  # 30 ms
@@ -122,8 +122,15 @@ class Segmenter:
             self._speech = list(self._recent)
 
 
+def _cpu_model():
+    from faster_whisper import WhisperModel
+    return WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=8, local_files_only=True)
+
+
 def load_model():
     """Prefer the graphics card; fall back to a smaller model on the processor."""
+    if SPEECH_ON_CPU:
+        return _cpu_model()
     if CUDA_LIBRARIES.exists():
         os.add_dll_directory(str(CUDA_LIBRARIES))
         os.environ["PATH"] = f"{CUDA_LIBRARIES};{os.environ['PATH']}"
@@ -134,7 +141,7 @@ def load_model():
         return model
     except Exception:
         log.exception("hearing cannot use the graphics card; using the processor")
-        return WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=8, local_files_only=True)
+        return _cpu_model()
 
 
 class Ears:

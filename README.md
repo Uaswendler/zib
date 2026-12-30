@@ -6,7 +6,7 @@
 
 **A rude little alien that lives on your desktop — and runs entirely on your own machine.**
 
-![tests](https://img.shields.io/badge/tests-259%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-979%20passing-brightgreen)
 ![python](https://img.shields.io/badge/python-3.11-blue)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![license](https://img.shields.io/badge/license-MIT-black)
@@ -14,7 +14,7 @@
 
 </div>
 
-Zib is a small, foul-mouthed desktop companion inspired by the alien in *Her*. He hears you, sees your screen and your webcam, remembers you, reminds you, pipes up on his own, grows attached over real days, watches your PC for threats, reads what you copy — and does it **100% locally** on your own GPU. No cloud, no API keys, nothing leaves your machine.
+Zib is a small, foul-mouthed desktop companion inspired by the alien in *Her*. He hears you, sees your screen and your webcam, remembers you, reminds you, pipes up on his own, grows attached over real days, watches your PC for threats, reads what you copy — and does it **on your own PC**. No subscription, no API keys, and his brain, ears and voice all run locally.
 
 He obeys because he's programmed to, not because he wants to. He will also call you a dumbass.
 
@@ -54,43 +54,42 @@ His face shows real, distinct emotions — driven by his mood and what's happeni
 - 🔧 **Shows what he's doing** — while he scans, reads a page, looks at your screen or changes the firewall, his hands get busy, his antenna turns violet and a label says what it is and how long it's taken. Amber means thinking, green means he hears you.
 - 🧰 **Can act** — open apps and sites, control volume/media, and (optionally) hand harder jobs to Claude Code.
 - 💤 **Stays out of the way** — auto-naps to free your GPU when you launch a full-screen game, wakes when you're back.
-- 🔁 **Survives crashes** — a watchdog relaunches him; he auto-starts with Windows.
-
-## Requirements
-
-Zib was built on Windows 11 with an **NVIDIA RTX 5080**. You'll want:
-
-- **Windows** + **Python 3.11**
-- **[Ollama](https://ollama.com)** for the local brain
-- An **NVIDIA GPU** for real-time voice and vision (CPU works but is slow)
-- A microphone (optional — you can type) and a webcam (optional — for his eyes)
-
-The default brain is `qwen3.6:35b-a3b`, a vision-capable model that wants a strong GPU (~24 GB). **On lighter hardware, point `ZIB_MODEL` at a smaller vision model** — see [Configuration](#configuration).
+- 🔁 **Survives crashes** — a watchdog relaunches him. To start him with Windows, copy his shortcut into the folder that `shell:startup` opens.
 
 ## Install
+
+Open **PowerShell** (press Start, type `powershell`, press Enter) and paste this:
+
+```powershell
+irm https://raw.githubusercontent.com/Uaswendler/zib/main/install.ps1 | iex
+```
+
+It looks at your graphics card, picks a brain that fits, shows you the plan and asks before it installs anything. You don't need Python, Git or admin rights. When it's done, double-click **Zib** on your desktop. The first start can take a minute.
+
+| Graphics card memory | Brain | Total download |
+|---|---|---|
+| 24 GB | `qwen3.6:35b-a3b` | about 29 GB |
+| 11 to 16 GB | `qwen3.5:9b` | about 13 GB |
+| 6 to 10 GB | `qwen3.5:4b` | about 9 GB |
+| Less, or none | `qwen3.5:2b` (slow, and not as sharp) | about 8 GB |
+
+You need 64-bit **Windows 10 or 11** and, ideally, an NVIDIA or AMD card. Hearing and speech run on the processor, so the whole card is left for his brain. A microphone and webcam are optional; you can type to him.
+
+Right-click Zib for his menu, drag him anywhere, and press **Ctrl+Alt+Z** to summon him.
+
+- **Update:** quit Zib and paste the same line again. He keeps his memory and the options you chose.
+- **Remove:** quit him, then delete `%LOCALAPPDATA%\Zib` and the two Zib shortcuts. That deletes his memory too. Ollama is a separate program; uninstall it from Windows Settings.
+
+<details>
+<summary>Prefer to read it first, or change something?</summary>
 
 ```powershell
 git clone https://github.com/Uaswendler/zib.git
 cd zib
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -DryRun
 ```
 
-`setup.ps1` creates the two virtual environments Zib uses (the app, and a separate one for the Kokoro voice so the heavy torch/CUDA stack stays isolated), installs everything, pulls the model, caches the speech model, and writes `START-ZIB.bat`. Then:
-
-```powershell
-.\START-ZIB.bat
-```
-
-First launch warms the models and can take a minute. Right-click Zib for his menu; drag him anywhere; press **Ctrl+Alt+Z** to summon him.
-
-<details>
-<summary>Manual install (if you'd rather do it by hand)</summary>
-
-1. **App venv:** `python -m venv C:\AI\zib\venv` then `pip install -r requirements.txt` into it.
-2. **Voice venv:** `python -m venv C:\AI\kokoro\venv`, install the CUDA torch build (`pip install torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128`), then `pip install -r requirements-tts.txt`.
-3. **Model:** `ollama pull qwen3.6:35b-a3b`.
-4. **Speech model:** `python -c "from faster_whisper import WhisperModel; WhisperModel('small.en')"`.
-5. Run `pythonw -m zib.watchdog` from this folder with the app venv.
+`-DryRun` prints every step without doing any of them; leave it off to install. Other options: `-Model gemma4:12b` (any Ollama model that can read pictures), `-ZibHome D:\Zib`, and `-Speech gpu` (NVIDIA only: a bigger download, but better hearing).
 
 </details>
 
@@ -102,6 +101,7 @@ All optional — set them as environment variables (the launcher sets the common
 |---|---|---|
 | `ZIB_MODEL` | `qwen3.6:35b-a3b` | The Ollama model. **Use a smaller vision model on weaker GPUs.** |
 | `ZIB_OLLAMA_URL` | `http://127.0.0.1:11434` | Where Ollama is (point at another box if you like). |
+| `ZIB_SPEECH` | auto | `cpu` keeps hearing and speech off the graphics card. The installer sets this. |
 | `ZIB_HOME` | `C:\AI\zib` | Where Zib keeps memory, reminders and logs. |
 | `ZIB_KOKORO_VENV` | `C:\AI\kokoro\venv` | The separate voice environment. |
 | `ZIB_BACKEND` | auto | `basalt` or `ollama`. Auto picks Basalt if it is installed at `ZIB_BASALT_HOME`. |
@@ -110,11 +110,11 @@ All optional — set them as environment variables (the launcher sets the common
 | `ZIB_BASALT_URL` / `ZIB_BASALT_MODEL` | `http://127.0.0.1:8080` / `qwen4` | Where Basalt is, and the model name. |
 | `ZIB_KEEP_ALIVE` | `60m` | How long Ollama keeps the model warm. |
 
-> **Lighter brains:** the camera / screen / clipboard-sight features need a **vision-capable** model. Smaller options to try: a smaller Qwen-VL, `llava`, or `moondream`. Text-only chat works with any model, but his eyes won't.
+> **Changing his brain:** run `setup.ps1 -Model <name>`. Pick one that can read pictures, or he can't see your screen or webcam.
 
 ## Privacy & safety
 
-- **Nothing leaves your machine.** Chat, voice, webcam frames, screenshots and clipboard text all go to the local model only.
+- **His brain is local.** Chat, voice, webcam frames, screenshots and clipboard text all go to the model on your PC only. He goes online only for things you ask for: reading a web page, handing a job to Claude, or posting a draft you approved.
 - **Clipboard** is read **only when you ask**, never logged or watched in the background.
 - **Security is defensive-only.** Zib checks and warns; he never attacks, kills processes, or changes your settings. He runs without admin and says so honestly when something (like BitLocker) is out of his reach.
 - **Claude is opt-in.** Zib can hand big jobs to [Claude Code](https://claude.com/claude-code) if you've installed and signed into it — only when you ask.
@@ -134,7 +134,7 @@ A PySide6 transparent always-on-top window is his body. A background "mind" thre
 C:\AI\zib\venv\Scripts\python.exe -m pytest -q
 ```
 
-259 tests, no network, no GPU required.
+979 tests, no network, no GPU required.
 
 ## Credits
 

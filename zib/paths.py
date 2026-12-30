@@ -1,5 +1,6 @@
 """Where Zib keeps things on this PC. Set ZIB_HOME to use another folder."""
 import os
+import shutil
 from pathlib import Path
 
 HOME = Path(os.environ.get("ZIB_HOME", r"C:\AI\zib"))
@@ -21,4 +22,6 @@ KOKORO_VENV = Path(os.environ.get("ZIB_KOKORO_VENV", r"C:\AI\kokoro\venv"))
 KOKORO_PYTHON = KOKORO_VENV / "Scripts" / "python.exe"
 CUDA_LIBRARIES = KOKORO_VENV / "Lib" / "site-packages" / "torch" / "lib"
 CLAUDE_DATA = Path(os.environ.get("LOCALAPPDATA", "")) / "Claude-Data"
-OLLAMA_EXE = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+SPEECH_ON_CPU = os.environ.get("ZIB_SPEECH", "").strip().lower() == "cpu"  # leaves the graphics card to his brain
+_USUAL_OLLAMA = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+OLLAMA_EXE = _USUAL_OLLAMA if _USUAL_OLLAMA.exists() else Path(shutil.which("ollama") or _USUAL_OLLAMA)

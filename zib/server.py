@@ -9,10 +9,10 @@ import urllib.request
 from zib import basalt
 from zib.brain import MODEL, OLLAMA_URL
 from zib.leash import Leash
-from zib.paths import OLLAMA_EXE
+from zib.paths import OLLAMA_EXE, SPEECH_ON_CPU
 
 START_TIMEOUT_SECONDS = 45
-SPARE_GPU_BYTES = 1800 * 1024 ** 2  # room for hearing and speech
+SPARE_GPU_BYTES = (300 if SPEECH_ON_CPU else 1800) * 1024 ** 2  # room for hearing and speech, if they use the card
 
 
 def is_running() -> bool:
