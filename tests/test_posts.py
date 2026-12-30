@@ -339,3 +339,27 @@ def test_an_edit_survives_the_file_vanishing(window):
     window.drafts._path.unlink()
     window.close()
     assert texts(window) == ["precious edit"]
+
+
+# ---- what his ears make of it
+
+@pytest.mark.parametrize("text,topic,site", [
+    ("It's a draft of post about my new game", "my new game", ""), ("to draft a post about my new game", "my new game", ""),
+    ("Drafted post about my new game", "my new game", ""), ("It's a drafted tweet about my cat", "my cat", "X"),
+    ("It's a draft a tweet about my cat", "my cat", "X"), ("a draft a post about my new game", "my new game", ""),
+    ("Drafted post", "", ""), ("draft or post", "", ""), ("and draft a tweet about my cat.", "my cat", "X"), ("to write an Instagram post about the weekend.", "the weekend", "Instagram"), ("is a writing Instagram post about the weekend", "the weekend", "Instagram")])
+def test_common_mishearings_still_count(text, topic, site):
+    assert parse_request(text) == Ask(topic, site)
+
+
+@pytest.mark.parametrize("text", ["to show my drafts", "to show my drafts.", "It's show my drafts"])
+def test_a_misheard_request_for_the_list(desk, text):
+    desk.hear("draft a post about cats")
+    assert desk.hear(text) == ps.SHOWING_LINE
+
+
+@pytest.mark.parametrize("text", [
+    "It's a draft post about cats and I hate it", "I drafted a post about cats", "the draft of the post was bad", "is it a draft or a final post",
+    "it's a post about cats", "he is writing a post about cats", "there's a draft in here"])
+def test_talk_about_drafts_is_not_a_misheard_request(desk, text):
+    assert desk.hear(text) is None and not desk.asked

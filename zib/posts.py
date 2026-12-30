@@ -51,6 +51,12 @@ _DRAFT = re.compile(
     LEAD + r"(?:help me )?(?:i (?:need|want) |(?P<verb>draft|write|make|create|come up with|think up|give|do|post|publish|share)(?: up)? )"
     rf"(?:me |us )?{_FILLER}{_KIND}(?P<rest>.*)$", re.I | re.S)
 _DIRECT = re.compile(LEAD + r"(?P<kind>tweet|post) (?:about\b|saying\b|that (?=(?:i|we)\b))(?P<rest>.*)$", re.I | re.S)  # "tweet about my game"
+_A_POST = rf"(?={_FILLER.replace('?P<filler>', '?:')}(?:tweet|post|caption)s?\b)"
+_MISHEARD = tuple((re.compile(rf"^\W*{heard}", re.I), meant) for heard, meant in (  # what quiet requests have come out as
+    (rf"(?:(?:it'?s|is|to|a)\W+){{0,2}}(?:draft (?:of an?|of|or an?|or|an?)|drafted(?: an?)?) {_A_POST}", "draft a "),
+    (rf"(?:(?:it'?s|is) )?a writing (?:an? )?{_A_POST}", "write a "),
+    (rf"(?:to|and) (?=(?:write|draft) an? {_A_POST})", ""),
+    (r"(?:to|it'?s) (?=(?:show|open) (?:me )?my drafts\W*$)", "")))
 _FOR_SITE = rf"(?:for|on|to)\s+(?:my\s+)?(?P<site>{_SITE})"
 _SITE_FIRST = re.compile(rf"^\W*{_FOR_SITE}(?:\s+(?:page|account)\b)?", re.I)
 _SITE_LAST = re.compile(rf"\W+(?:for|on)\s+(?:my\s+)?(?P<site>{_SITE})(?:\s+(?:page|account))*\W*$", re.I)  # not "to": "moving to Threads"
@@ -96,8 +102,17 @@ def limit_for(site: str) -> int:
     return LIMITS.get(site, 0)
 
 
+def _as_meant(text: str) -> str:
+    """Undo the ways a drafting request is commonly misheard."""
+    for heard, meant in _MISHEARD:
+        if heard.search(text):
+            return heard.sub(meant, text, count=1)
+    return text
+
+
 def parse_request(text: str) -> Ask | None:
     """What they want a post about and for which site, or None if they asked for no post."""
+    text = _as_meant(text)
     if direct := _DIRECT.search(text):
         return _ask(direct["rest"], "tweet" if direct["kind"].lower() == "tweet" else "")
     found = _DRAFT.search(text)
@@ -209,7 +224,7 @@ class Posts:
             return FILE_LINE
 
     def _answer(self, text: str, waiting: Ask | None) -> str | None:
-        if _SHOW.search(text):
+        if _SHOW.search(_as_meant(text)):
             if not self._drafts.all():
                 return NONE_LINE
             self._show()

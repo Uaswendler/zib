@@ -25,6 +25,10 @@ NOISE_FACTOR = 3.0
 MIN_LEVEL = 0.0012
 TARGET_PEAK = 0.5
 MAX_GAIN = 60.0
+# "Zib, draft a post" is often heard as "it's a draft of post", so words like these get a second listen with a hint.
+# Never hint at them the first time: background noise then comes out as the hint itself, and he starts drafting.
+HINT, DRAFT_HINT = "Zib", "Zib, draft a post, tweet, drafts"
+_DRAFTING = re.compile(r"\b(?:draft\w*|tweets?|posts?|captions?)\b", re.I)
 ATTENTION_SECONDS = 25.0
 # The user faces the webcam, whose mic hears them; the Realtek jack barely does. Override with ZIB_MIC.
 PREFERRED_MIC = os.environ.get("ZIB_MIC", "FHD Camera")
@@ -183,8 +187,12 @@ class Ears:
             pass  # transcription is behind; dropping old noise is fine
 
     def transcribe(self, audio: np.ndarray) -> str:
+        text = self._listen(audio, HINT)
+        return (self._listen(audio, DRAFT_HINT) or text) if _DRAFTING.search(text) else text
+
+    def _listen(self, audio: np.ndarray, hint: str) -> str:
         segments, _ = self._model.transcribe(
-            boost(audio), beam_size=1, vad_filter=True, without_timestamps=True, condition_on_previous_text=False, hotwords="Zib")
+            boost(audio), beam_size=1, vad_filter=True, without_timestamps=True, condition_on_previous_text=False, hotwords=hint)
         return " ".join(s.text.strip() for s in segments if s.no_speech_prob < 0.6).strip()
 
     def _run(self) -> None:
