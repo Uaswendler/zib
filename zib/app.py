@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
 
 from zib import antivirus, browser, errands, firewall, gaming, link, security, server
 from zib.busy import Busy, BusyWall
+from zib.drafts import DraftsDialog
+from zib.posts import Drafts, Posts
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import Ears, is_for_zib
 from zib import brain
@@ -21,7 +23,7 @@ from zib.hotkeys import Hotkeys
 from zib.face import Face
 from zib.hands import Hands
 from zib.mind import STOPPED_LINE, Mind, is_stop
-from zib.paths import HOME, LOCK_FILE, LOG_FILE, MEMORY_FILE, STOP_FLAG, WORKSHOP
+from zib.paths import HOME, LOCK_FILE, LOG_FILE, MEMORY_FILE, POSTS_FILE, STOP_FLAG, WORKSHOP
 from zib.voice import Voice
 
 QUIT_WAIT_SECONDS = 20
@@ -39,6 +41,7 @@ class Bridge(QObject):
     level = Signal(float)
     hearing = Signal(float)
     job = Signal(str)
+    drafts = Signal()
     duet = Signal(str)
     mood = Signal(float)
     state = Signal(str)
@@ -141,6 +144,7 @@ class Zib:
         self._threats, self._scanner = antivirus.ThreatWatch(), antivirus.Scanner()
         self._link = link.Link()
         busy = self._busy = Busy(self.bridge.job.emit)
+        self._drafts, self._drafts_window = Drafts(POSTS_FILE), None
         self._claude_labels: dict[int, int] = {}  # which label belongs to which request, by its id()
         self.mind = Mind(MEMORY_FILE, self.voice, self.bridge.state.emit, self.bridge.mood.emit,
                          start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
@@ -153,7 +157,9 @@ class Zib:
                          checkup=busy.during("checking your PC's security...", security.checkup),
                          notice=brain.notice, guard_scan=self._guard_scan,
                          start_scan=busy.until_done("scanning for viruses...", self._scanner.start),
-                         wall=BusyWall(firewall.Firewall(), busy), link=self._link)
+                         wall=BusyWall(firewall.Firewall(), busy), link=self._link,
+                         posts=Posts(self._drafts, busy.during("drafting a post...", brain.draft_posts), self.voice.say,
+                                     self.bridge.drafts.emit))
         self.claude = Claude(self._claude_done)
         self.ears = Ears(self._heard, self._is_talking, self.bridge.hearing.emit, self._kept_talking,
                          lambda: self.mind.is_waiting_for_yes)
@@ -177,6 +183,7 @@ class Zib:
         self.bridge.level.connect(self.face.set_level)
         self.bridge.hearing.connect(self.face.set_hearing)
         self.bridge.job.connect(self.face.set_job, Qt.QueuedConnection)  # always in the order sent
+        self.bridge.drafts.connect(self._show_drafts)
         self.bridge.duet.connect(self._open_duet)
         self.bridge.mood.connect(self.face.set_mood)
         self.bridge.state.connect(self._set_state)
@@ -442,6 +449,14 @@ class Zib:
         except browser.CannotBrowse as problem:
             self.face.say(str(problem))
 
+    def _show_drafts(self) -> None:
+        if self._drafts_window is None:
+            self._drafts_window = DraftsDialog(self._drafts, self._app.clipboard().setText)
+        self._drafts_window.reload()
+        self._drafts_window.show()
+        self._drafts_window.raise_()
+        self._drafts_window.activateWindow()
+
     def _show_parked(self) -> None:
         ParkedErrandsDialog(errands.load_parked(HOME), self._finish_errand,
                             lambda errand_id: errands.discard_parked(HOME, errand_id)).exec()
@@ -520,6 +535,7 @@ class Zib:
         menu.addAction("Sign in to Claude...", self._sign_in)
         menu.addAction("Things Claude Code made", self._open_projects)
         menu.addAction("Windows microphone settings", lambda: QDesktopServices.openUrl(QUrl("ms-settings:sound")))
+        menu.addAction("Post drafts...", self._show_drafts)
         menu.addSeparator()
         menu.addAction("Quit", self.quit)
         menu.exec(position)
@@ -527,6 +543,8 @@ class Zib:
     def quit(self) -> None:
         if self._is_quitting:
             return
+        if self._drafts_window is not None and not self._drafts_window.close():
+            return  # an edit could not be saved; the window says so, and quitting again goes ahead
         self._is_quitting = True
         STOP_FLAG.touch()  # tell the watchdog this was on purpose, so it won't reopen Zib
         self.hotkeys.close()

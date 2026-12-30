@@ -193,7 +193,7 @@ class Mind(threading.Thread):
                  guard_scan: Callable[[], list[str]] = lambda: [],
                  start_scan: Callable[[antivirus.Target, Callable[[list[str]], None]], bool] = lambda target, done: False,
                  in_background: Callable[[Callable[[], None]], None] = antivirus.in_background,
-                 wall: firewall.Firewall | None = None, link=None,
+                 wall: firewall.Firewall | None = None, link=None, posts=None,
                  clip: Callable[[str, str, store.Memory], list[str]] = brain.clip,
                  read_clipboard: Callable[[], str] = clipboard.read_text,
                  read_web: Callable[[str], tuple[str, str]] = browser.read_page,
@@ -211,7 +211,7 @@ class Mind(threading.Thread):
         self._see_screen, self._read_screen = see_screen, read_screen
         self._notice_fn = notice
         self._checkup, self._guard_scan, self._start_scan = checkup, guard_scan, start_scan
-        self._wall, self._link = wall, link
+        self._wall, self._link, self._posts = wall, link, posts
         self._clip, self._read_clipboard = clip, read_clipboard
         self._read_web, self._web_errand = read_web, web_errand
         self._run_errand, self._errand_step, self._open_session = run_errand, errand_step, open_session
@@ -335,6 +335,7 @@ class Mind(threading.Thread):
         self._has_pestered = False
         offered, self._offered = self._offered if self.is_waiting_for_yes else None, None
         sent = self._link.hear(text) if self._link else None
+        sent = self._posts.hear(text, sent) if self._posts else sent
         if sent:  # passed on whole before any yes or no: "tell Claude yes, block it" approves nothing here
             self._report([sent], text, letters.HANDLED_NOTE)
             return

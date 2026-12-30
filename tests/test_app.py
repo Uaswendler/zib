@@ -369,3 +369,16 @@ def test_a_firewall_change_shows_and_questions_about_it_still_work(qt, make_zib,
     wait_until(qt, lambda: "firewall" in zib.face.job)
     waiting[0]([])
     wait_until(qt, lambda: zib.face.job == "")
+
+
+def test_he_can_draft_posts_and_open_the_list(qt, make_zib, monkeypatch, tmp_path):
+    monkeypatch.setattr(app_module, "POSTS_FILE", tmp_path / "posts.json")
+    monkeypatch.setattr(app_module.brain, "draft_posts", lambda *a: ["Hello world."])
+    zib = _ready_zib(qt, make_zib)
+    labels = []
+    zib.bridge.job.connect(labels.append)
+    assert "Hello world." in zib.mind._posts.hear("draft a post about cats")
+    assert "drafting" in labels[0] and labels[-1] == ""
+    zib.mind._posts.hear("show my drafts")
+    wait_until(qt, lambda: zib._drafts_window is not None and zib._drafts_window.isVisible())
+    zib._drafts_window.close()

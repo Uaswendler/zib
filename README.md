@@ -48,6 +48,7 @@ His face shows real, distinct emotions — driven by his mood and what's happeni
 - 🌐 **Runs web errands** — point him at a link and he reads it for you, or sets things up: searches, fills a cart, then stops before anything that buys, sends or logs in. You press the last button, or approve that one press. He's built not to type passwords or card numbers.
 - 💬 **Talks to your Claude Code chat** — "tell Claude the block failed" leaves a message in a private folder on this PC; a chat running `python -m zib.link wait` gets it, and `python -m zib.link say` makes Zib read out the reply. Messages carry only your words and safe log lines, and replies are only ever spoken.
 - 😤 **Expressive face** — the emotions above.
+- ✍️ **Drafts social media posts** — "draft a tweet about my new game" gets you a few versions, written on your PC. "Show my drafts" opens a list to edit, approve or delete them. He learns your style from the ones you approve, and he can't post anything himself.
 - 🔧 **Shows what he's doing** — while he scans, reads a page, looks at your screen or changes the firewall, his hands get busy, his antenna turns violet and a label says what it is and how long it's taken. Amber means thinking, green means he hears you.
 - 🧰 **Can act** — open apps and sites, control volume/media, and (optionally) hand harder jobs to Claude Code.
 - 💤 **Stays out of the way** — auto-naps to free your GPU when you launch a full-screen game, wakes when you're back.

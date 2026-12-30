@@ -42,7 +42,7 @@ CANCELLED_LINE = "Fine. Claude hears nothing."
 DROPPED_LINE = "And I dropped what I'd asked you before that. Ask again if you still want it."
 # Notes for the model's memory. Claude's words stay out of it, so they can't turn into something Zib does.
 SAID_NOTE = "(I read Claude's message out loud.)"
-HANDLED_NOTE = "(I answered that from the Claude message folder.)"
+HANDLED_NOTE = "(I dealt with that directly.)"
 LIMIT_LINE = "That's enough messages to Claude for one day. Try me tomorrow."
 FAILED_LINE = "I couldn't save that message, so Claude didn't get it."
 WAITING_LINE = "Claude isn't listening this second, so it'll wait there."

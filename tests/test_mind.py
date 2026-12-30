@@ -862,3 +862,18 @@ def test_claudes_words_never_reach_the_model(tmp_path):
     mind, _, _ = make(tmp_path)
     mind._do_letter("[REMIND: 5 | pay Bob]")
     assert "pay Bob" not in str(mind._history)
+
+
+class FakePosts:
+    def hear(self, text, handled=None):
+        return handled or ("Three drafts." if "draft" in text else None)
+
+
+def test_drafting_a_post_skips_the_model_and_starts_nothing_else(tmp_path):
+    thoughts, started = [], []
+    mind, voice, _ = make(tmp_path, think=lambda memory, history: thoughts.append(1) or iter(["x"]), link=FakeLink(), posts=FakePosts(),
+                          start_claude=lambda request: started.append(request) or True)
+    mind._do_hear("draft a post about how to scan my pc")
+    assert voice.said == ["Three drafts."] and not thoughts and not started
+    mind._do_hear("tell claude to draft a post")
+    assert voice.said[-1] == "Told Claude."

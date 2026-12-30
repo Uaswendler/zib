@@ -5,6 +5,7 @@ from pathlib import Path
 HOME = Path(os.environ.get("ZIB_HOME", r"C:\AI\zib"))
 MEMORY_FILE = HOME / "memory.json"
 REMINDERS_FILE = HOME / "reminders.json"
+POSTS_FILE = HOME / "posts.json"  # drafted social media posts
 LOG_FILE = HOME / "zib.log"
 WORKSHOP = HOME / "projects"  # the only folder Claude Code may change
 SCREEN_CONFIG = HOME / "screen_control.json"
