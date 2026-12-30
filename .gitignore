@@ -16,6 +16,7 @@ memory.*.broken-*.json
 reminders.json
 /browser/
 /errands/
+/claude_link/
 *.log
 stopped.flag
 zib.lock
