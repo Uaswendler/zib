@@ -25,6 +25,8 @@ RETURN_STEP = 7.0             # px per frame heading home when you come back (qu
 
 BORED_AFTER_SECONDS = 20.0    # ignored this long, his face goes slack and bored (before he wanders at 25s)
 FLASH_DECAY = 0.93            # how fast a momentary reaction (surprise, glee) fades back to baseline
+SAY_HOW_LONG_AFTER = 60.0    # work longer than this shows its minutes
+WORTH_A_HOP_SECONDS = 3.0    # finishing work that took this long earns a little hop
 MOOD_JUMP = 0.22             # a mood swing bigger than this flashes delight (up) or anger (down)
 
 
@@ -48,6 +50,7 @@ EXPRESSIONS = {
     "surprised": Look(-0.9, 7.0, -0.3, 1.35, 0.1, 0.0, 1.0),
     "delighted": Look(-0.5, 3.0, -0.05, 1.15, 1.0, 0.0, 0.1),
     "thinking": Look(0.25, 2.0, 0.1, 1.0, -0.05, 0.25, 0.0),
+    "working": Look(0.2, -2.0, 0.4, 0.95, 0.15, 0.35, 0.0),
 }
 
 
@@ -67,13 +70,15 @@ def baseline_look(mood: float) -> Look:
 
 
 def target_look(mood: float, state: str, level: float, idle_seconds: float,
-                flash: str | None, flash_mix: float) -> Look:
+                flash: str | None, flash_mix: float, is_working: bool = False) -> Look:
     """What his face should be aiming at this instant, from mood, state and what's happening."""
     base = baseline_look(mood)
     if flash is not None and flash_mix > 0.02:
         return blend(base, EXPRESSIONS[flash], min(1.0, flash_mix))   # a passing reaction wins
     if state == "thinking":
         return blend(base, EXPRESSIONS["thinking"], 0.85)
+    if is_working:
+        return blend(base, EXPRESSIONS["working"], 0.85)
     if level > 0.08 and mood > 0.25:
         return blend(base, EXPRESSIONS["smug"], 0.7)                  # talking in a good mood = smug
     if idle_seconds > BORED_AFTER_SECONDS and mood > -0.3:
@@ -113,7 +118,9 @@ class Face(QWidget):
         self.state, self.is_deaf = "waking", False
         self._mood = self._shown_mood = self._level = self._mouth = 0.0
         self._hearing = 0.0
-        self.job = ""
+        self.job = ""  # what he is busy with, in words
+        self._job_starts: dict[str, float] = {}  # when each part of the current work began
+        self._job_since = 0.0
         self.sees = False  # the camera switch, shown so sight is never a surprise
         self.watches = False  # the screen-sight switch, shown for the same reason
         self._text, self._text_until = "", 0.0
@@ -170,6 +177,32 @@ class Face(QWidget):
     def _flash(self, name: str) -> None:
         self._flash_name, self._flash_mix = name, 1.0
 
+    @property
+    def is_working(self) -> bool:
+        return bool(self.job) and self.state == "idle"
+
+    def set_job(self, label: str) -> None:
+        """Show what he is busy with; an empty label means he has finished."""
+        now = time.monotonic()
+        if label:
+            self._job_starts = {label: now, **self._job_starts}  # one that shows again keeps its clock
+            self._job_since = self._job_starts[label]
+        elif self.job:
+            is_worth_a_hop = now - min(self._job_starts.values()) >= WORTH_A_HOP_SECONDS
+            self._job_starts = {}
+        is_finished = bool(self.job) and not label
+        self.job = label
+        self._woke(now)
+        if is_finished and is_worth_a_hop:
+            self._perk = 1.0
+
+    def status(self, now: float) -> str:
+        """The words under his feet."""
+        if not self.is_working:
+            return STATUS["deaf"] if self.is_deaf and self.state == "idle" else STATUS[self.state]
+        minutes = int((now - self._job_since) // 60)
+        return f"{self.job} {minutes} min" if now - self._job_since >= SAY_HOW_LONG_AFTER else self.job
+
     def set_state(self, state: str) -> None:
         self.state = state
         if state != "idle":
@@ -197,7 +230,7 @@ class Face(QWidget):
             self._target = self._home
         if self._press is not None:
             return  # don't fight the user dragging him
-        idle = (self.state == "idle" and not self._input.isVisible() and now > self._text_until
+        idle = (self.state == "idle" and not self.job and not self._input.isVisible() and now > self._text_until
                 and now - self._active_at > IDLE_BEFORE_WANDER)
         if not idle:
             self._target = self._home
@@ -228,7 +261,7 @@ class Face(QWidget):
         self._flash_mix *= FLASH_DECAY
         now = time.monotonic()
         aim = target_look(self._shown_mood, self.state, self._level, now - self._active_at,
-                          self._flash_name if self._flash_mix > 0.02 else None, self._flash_mix)
+                          self._flash_name if self._flash_mix > 0.02 else None, self._flash_mix, self.is_working)
         self._look = blend(self._look, aim, 0.18)  # ease toward it, so faces morph instead of snapping
         if self._level > 0:
             self._text_until = max(self._text_until, now + 2)
@@ -295,7 +328,11 @@ class Face(QWidget):
     def _draw_body(self, painter: QPainter, now: float) -> None:
         is_off = self.is_deaf or self.state == "nap"
         body.draw_body(painter, CENTER.x(), CENTER.y(),
-                       body.pose_for(now, self._mouth, self._shown_mood, self._hearing, is_off))
+                       body.pose_for(now, self._mouth, self._shown_mood, self._hearing, is_off, self._activity))
+
+    @property
+    def _activity(self) -> str:
+        return "working" if self.is_working else "thinking" if self.state == "thinking" else ""
 
     def _draw_face(self, painter: QPainter, now: float) -> None:
         x, y = CENTER.x(), CENTER.y()
@@ -303,8 +340,8 @@ class Face(QWidget):
             self._blink_at = now + random.uniform(2, 5)
         is_closed = now > self._blink_at or self.state in ("nap", "waking")
         emote = self._look
-        gaze = math.sin(now * 0.7) * 4 if self.state != "thinking" else 7
-        lift = -6 if self.state == "thinking" else 0
+        gaze, lift = {"thinking": (7, -6), "working": (math.sin(now * 2.6) * 8, 5)}.get(  # up and away, or reading along
+            self._activity, (math.sin(now * 0.7) * 4, 0))
         for side in (-1, 1):
             eye = QPointF(x + side * 30 + gaze, y - 18 + lift)
             painter.setPen(QPen(INK, 4, Qt.SolidLine, Qt.RoundCap))
@@ -369,8 +406,8 @@ class Face(QWidget):
         painter.drawText(box.adjusted(14, 8, -14, -8), flags, self._text)
 
     def _draw_status(self, painter: QPainter) -> None:
-        text = STATUS["deaf"] if self.is_deaf and self.state == "idle" else STATUS[self.state]
-        text = self.job if self.job and self.state == "idle" else text
+        now = time.monotonic()
+        text = self.status(now)
         if not text or self._input.isVisible():
             return
         painter.setFont(QFont("Trebuchet MS", 9, QFont.Bold))
@@ -381,3 +418,8 @@ class Face(QWidget):
         painter.drawRoundedRect(box, 10, 10)
         painter.setPen(Qt.white)
         painter.drawText(box, Qt.AlignCenter, text)
+        if self._activity:  # a light running along the label, so it never looks stuck
+            spot = QPointF(box.left() + 12 + (box.width() - 24) * (0.5 - 0.5 * math.cos(now * 2.4)), box.bottom() - 1.5)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(body.LAMPS[self._activity])
+            painter.drawRoundedRect(QRectF(spot.x() - 10, spot.y() - 1.5, 20, 3), 1.5, 1.5)

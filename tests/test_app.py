@@ -292,3 +292,80 @@ def test_quitting_leaves_a_shared_brain_loaded(qt, make_zib, monkeypatch, is_sha
     zib.quit()
     wait_until(qt, lambda: closed)
     assert bool(unloaded) is not is_shared
+
+
+def test_a_scan_shows_on_his_face_until_it_reports_back(qt, make_zib, monkeypatch):
+    waiting = []
+    monkeypatch.setattr(app_module.antivirus.Scanner, "start", lambda self, target, done: waiting.append(done) or True)
+    zib = _ready_zib(qt, make_zib)
+    assert zib.mind._start_scan("pc", lambda lines: None)
+    wait_until(qt, lambda: "scanning" in zib.face.job)
+    waiting[0]([])
+    wait_until(qt, lambda: zib.face.job == "")
+
+
+def test_every_slow_kind_of_work_has_a_label(qt, make_zib, monkeypatch):
+    names = {"_vision": "camera", "_read_screen": "screen", "_clip": "copied", "_read_web": "page", "_web_errand": "page", "_run_errand": "page", "_checkup": "PC"}
+    for module, name in ((app_module.brain, "look"), (app_module.brain, "read_screen"), (app_module.brain, "clip"), (app_module.brain, "errand"),
+                         (app_module.browser, "read_page"), (app_module.errands, "run_errand"), (app_module.security, "checkup")):
+        monkeypatch.setattr(module, name, lambda *a, **k: None)
+    zib = _ready_zib(qt, make_zib)
+    labels = []
+    zib.bridge.job.connect(labels.append)
+    for name, word in names.items():
+        labels.clear()
+        getattr(zib.mind, name)()
+        assert word in labels[0] and labels[-1] == "", name
+
+
+def test_a_claude_job_that_ends_at_once_leaves_no_label(qt, make_zib):
+    zib = _ready_zib(qt, make_zib)
+    request = app_module.Request("ask", "x")
+    zib.mind.claude_done = lambda *a: None
+
+    def start(asked):
+        zib._claude_done(asked, "answer")
+        return True
+    zib.claude.start = start
+    assert zib._start_claude(request)
+    qt.processEvents()
+    assert zib.face.job == ""
+    zib.claude.start = lambda asked: False
+    assert not zib._start_claude(request)
+    qt.processEvents()
+    assert zib.face.job == ""
+
+
+def test_a_late_ending_claude_job_clears_its_own_label_only(qt, make_zib):
+    zib = _ready_zib(qt, make_zib)
+    first, second = app_module.Request("ask", "x"), app_module.Request("code", "y")
+    zib.mind.claude_done, zib.claude.start = lambda *a: None, lambda asked: True
+    zib._start_claude(first)
+    zib._start_claude(second)
+    zib._claude_done(first, "answer")
+    qt.processEvents()
+    assert zib.face.job == app_module.JOB_LABELS["code"]
+    zib._claude_done(second, "answer")
+    qt.processEvents()
+    assert zib.face.job == ""
+
+
+def test_labels_land_in_the_order_they_were_sent(qt, make_zib):
+    zib = _ready_zib(qt, make_zib)
+    worker = threading.Thread(target=lambda: zib.bridge.job.emit("scanning..."))
+    worker.start()
+    worker.join()
+    zib.bridge.job.emit("")  # from the window's own thread, while the other is still on its way
+    qt.processEvents()
+    assert zib.face.job == ""
+
+
+def test_a_firewall_change_shows_and_questions_about_it_still_work(qt, make_zib, monkeypatch):
+    waiting = []
+    monkeypatch.setattr(app_module.firewall.Firewall, "start", lambda self, job, done: waiting.append(done) or True)
+    monkeypatch.setattr(app_module.firewall.Firewall, "handle", lambda self, text: "answer")
+    zib = _ready_zib(qt, make_zib)
+    assert zib.mind._wall.handle("x") == "answer" and zib.mind._wall.start("job", lambda lines: None)
+    wait_until(qt, lambda: "firewall" in zib.face.job)
+    waiting[0]([])
+    wait_until(qt, lambda: zib.face.job == "")

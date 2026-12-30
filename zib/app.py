@@ -4,13 +4,14 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QLockFile, QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QLockFile, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
 from zib import antivirus, browser, errands, firewall, gaming, link, security, server
+from zib.busy import Busy, BusyWall
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import Ears, is_for_zib
 from zib import brain
@@ -139,12 +140,20 @@ class Zib:
         self._watchguard, self._intrusion = security.Watchguard(), security.Intrusion()
         self._threats, self._scanner = antivirus.ThreatWatch(), antivirus.Scanner()
         self._link = link.Link()
+        busy = self._busy = Busy(self.bridge.job.emit)
+        self._claude_labels: dict[int, int] = {}  # which label belongs to which request, by its id()
         self.mind = Mind(MEMORY_FILE, self.voice, self.bridge.state.emit, self.bridge.mood.emit,
                          start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
-                         act=self.hands.do, see=self.eyes.look, vision=brain.look,
-                         see_screen=self.screen.grab, read_screen=brain.read_screen,
-                         notice=brain.notice, guard_scan=self._guard_scan, start_scan=self._scanner.start,
-                         wall=firewall.Firewall(), link=self._link)
+                         act=self.hands.do, see=self.eyes.look, vision=busy.during("looking through the camera...", brain.look),
+                         see_screen=self.screen.grab, read_screen=busy.during("looking at your screen...", brain.read_screen),
+                         clip=busy.during("reading what you copied...", brain.clip),
+                         read_web=busy.during("opening the web page...", browser.read_page),
+                         web_errand=busy.during("reading the web page...", brain.errand),
+                         run_errand=busy.during("working on the web page...", errands.run_errand),
+                         checkup=busy.during("checking your PC's security...", security.checkup),
+                         notice=brain.notice, guard_scan=self._guard_scan,
+                         start_scan=busy.until_done("scanning for viruses...", self._scanner.start),
+                         wall=BusyWall(firewall.Firewall(), busy), link=self._link)
         self.claude = Claude(self._claude_done)
         self.ears = Ears(self._heard, self._is_talking, self.bridge.hearing.emit, self._kept_talking,
                          lambda: self.mind.is_waiting_for_yes)
@@ -167,7 +176,7 @@ class Zib:
         self.bridge.said.connect(self.face.say)
         self.bridge.level.connect(self.face.set_level)
         self.bridge.hearing.connect(self.face.set_hearing)
-        self.bridge.job.connect(lambda label: setattr(self.face, "job", label))
+        self.bridge.job.connect(self.face.set_job, Qt.QueuedConnection)  # always in the order sent
         self.bridge.duet.connect(self._open_duet)
         self.bridge.mood.connect(self.face.set_mood)
         self.bridge.state.connect(self._set_state)
@@ -211,13 +220,16 @@ class Zib:
         threading.Thread(target=self._link.watch, args=(self.mind.claude_wrote,), name="claude-link", daemon=True).start()
 
     def _start_claude(self, request: Request) -> bool:
+        if self.claude.is_busy:
+            return False
+        self._claude_labels[id(request)] = self._busy.begin(JOB_LABELS[request.kind])  # first, as a job can end at once
         is_started = self.claude.start(request)
-        if is_started:
-            self.bridge.job.emit(JOB_LABELS[request.kind])
+        if not is_started:
+            self._busy.end(self._claude_labels.pop(id(request), None))
         return is_started
 
     def _claude_done(self, request: Request, outcome: str | Exception) -> None:
-        self.bridge.job.emit("")
+        self._busy.end(self._claude_labels.pop(id(request), None))
         self.mind.claude_done(request, outcome)
 
     def _stop_claude(self) -> bool:
@@ -225,7 +237,8 @@ class Zib:
         if not self.claude.is_busy:
             return False
         self.claude.stop()
-        self.bridge.job.emit("")
+        for label in tuple(self._claude_labels.values()):
+            self._busy.end(label)
         self.voice.say(STOPPED_LINE)
         return True
 

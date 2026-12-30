@@ -12,6 +12,8 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient
 INK = QColor("#17171c")
 SHADOW = QColor(52, 48, 92)
 LAMP_OFF, LAMP_HEARING, LAMP_ON = QColor("#9aa0a6"), QColor("#5ad469"), QColor("#e4572e")
+LAMP_THINKING, LAMP_WORKING = QColor("#f2b632"), QColor("#8b5cf6")
+LAMPS = {"": LAMP_ON, "thinking": LAMP_THINKING, "working": LAMP_WORKING}
 
 
 class Pose(NamedTuple):
@@ -21,6 +23,8 @@ class Pose(NamedTuple):
     anger: float    # 0..1, flushes him pink and lifts his arms
     lamp: QColor    # antenna light
     lamp_size: float
+    left: float = 0.0   # extra lift of each arm, in degrees, for busy hands
+    right: float = 0.0
 
 
 class Skin(NamedTuple):
@@ -70,10 +74,10 @@ def right_edge(arm_angle: float) -> list[tuple[float, float]]:
             (42, 76), (42, 90), (40, 100), (38, 109), (31, 116), (19, 117), (8, 113), (0, 108)]
 
 
-def silhouette(arm_angle: float) -> QPainterPath:
-    """All of him as one smooth closed curve, so there are no joins to show."""
-    right = right_edge(arm_angle)
-    points = right + [(-x, y) for x, y in reversed(right[1:-1])]
+def silhouette(right_arm: float, left_arm: float | None = None) -> QPainterPath:
+    """All of him as one smooth closed curve, so there are no joins to show. Arms match unless both are given."""
+    left = right_edge(right_arm if left_arm is None else left_arm)
+    points = right_edge(right_arm) + [(-x, y) for x, y in reversed(left[1:-1])]
     count = len(points)
 
     def slope(i: int) -> tuple[float, float]:
@@ -113,7 +117,8 @@ def draw_antenna(painter: QPainter, pose: Pose, tones: Skin) -> None:
 
 def draw_body(painter: QPainter, x: float, y: float, pose: Pose) -> None:
     tones = skin(pose.anger)
-    whole = silhouette(min(92.0, 46 + pose.anger * 34 + pose.mouth * 22))
+    lift = 46 + pose.anger * 34 + pose.mouth * 22
+    whole = silhouette(min(92.0, lift + pose.right), min(92.0, lift + pose.left))
     white = QColor(Qt.white)
     painter.save()
     painter.translate(x, y)
@@ -162,7 +167,11 @@ def draw_eye(painter: QPainter, center: QPointF, width: float, height: float, sc
     painter.drawEllipse(center + QPointF(width * 0.36, height * 0.42), dot * 0.45, dot * 0.45)
 
 
-def pose_for(now: float, mouth: float, mood: float, hearing: float, is_off: bool) -> Pose:
-    lamp = LAMP_OFF if is_off else LAMP_HEARING if hearing > 0.25 else LAMP_ON
+def pose_for(now: float, mouth: float, mood: float, hearing: float, is_off: bool, activity: str = "") -> Pose:
+    """`activity` is "thinking", "working" or nothing: it sets the antenna light and whether his hands are busy."""
+    activity = "" if is_off else activity
+    lamp = LAMP_OFF if is_off else LAMP_HEARING if hearing > 0.25 else LAMPS[activity]
+    pulse = (1 + math.sin(now * (7 if activity == "working" else 3.5))) * 1.5 if activity else 0
+    left, right = (22 + math.sin(now * 11) * 18, 22 + math.sin(now * 11 + 2.4) * 18) if activity == "working" else (0, 0)
     return Pose(sway=math.sin(now * 3) * 5 + mouth * 6, mouth=mouth, anger=min(1.0, max(0.0, -mood)),
-                lamp=lamp, lamp_size=7 if is_off else 7 + hearing * 4)
+                lamp=lamp, lamp_size=7 if is_off else 7 + hearing * 4 + pulse, left=left, right=right)

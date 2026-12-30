@@ -74,3 +74,23 @@ def test_his_outline_is_one_closed_piece(arm_angle):
     assert len(outline.toSubpathPolygons()) == 1
     for spot in [(0, -40), (0, 45), (0, 80), (20, 108), (-20, 108)]:
         assert outline.contains(QPointF(*spot)), spot
+
+
+def test_his_hands_move_separately_while_he_works_and_rest_otherwise():
+    poses = [body.pose_for(t / 30, 0, 0, 0, False, "working") for t in range(30)]
+    assert any(abs(p.left - p.right) > 10 for p in poses) and len({p.left for p in poses}) > 5
+    resting = [body.pose_for(t / 30, 0, 0, 0, False) for t in range(30)]
+    assert {(p.left, p.right) for p in resting} == {(0, 0)}
+
+
+def test_the_antenna_tells_working_thinking_and_resting_apart_and_hearing_wins():
+    lamps = [body.pose_for(0, 0, 0, 0, False, activity).lamp.name() for activity in ("", "thinking", "working")]
+    assert len(set(lamps)) == 3
+    assert body.pose_for(0, 0, 0, 1.0, False, "working").lamp == body.LAMP_HEARING
+    assert body.pose_for(0, 0, 0, 0, True, "working").lamp == body.LAMP_OFF
+
+
+def test_uneven_arms_still_make_one_closed_outline():
+    shape = body.silhouette(40, 80)
+    assert len(shape.toSubpathPolygons()) == 1
+    assert shape.contains(QPointF(60, 80)) and not shape.contains(QPointF(-60, 80))  # one hand is down there, the other is up
