@@ -893,3 +893,15 @@ def test_he_keeps_his_chatter_to_himself_while_quiet_but_not_reminders(tmp_path)
     mind.is_quiet = False
     mind._do_idle(None)
     assert len(voice.said) == 1  # and he doesn't sulk about the film afterwards
+
+
+def test_a_roast_skips_the_chat_but_is_remembered_for_it(tmp_path):
+    class Roasts:
+        def hear(self, text):
+            return "Nice tabs." if text == "roast me" else None
+    asked = []
+    mind, voice, _ = make(tmp_path, think=lambda memory, history: asked.append(history) or iter(["What?"]), roasts=Roasts())
+    mind._do_hear("roast me")
+    assert not asked and not voice.said  # it says its own line
+    mind._do_hear("rude")
+    assert asked[0][1]["content"] == "Nice tabs."

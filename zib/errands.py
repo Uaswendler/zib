@@ -223,3 +223,24 @@ def stage_errand(parked: gate.ParkedErrand, *, session, finish: bool = False,
         stay_on_site(live.href or session.url)
         on_commit()
         session.click(live.ref)
+
+
+def parked_line(errand: gate.ParkedErrand) -> str:
+    """How Zib reports a prep-and-park errand out loud — blunt, and honest about what he did NOT do."""
+    count = len(errand.steps)
+    steps = f"{count} step{'s' if count != 1 else ''}"
+    if errand.reason == "committed":
+        target = errand.pending.target if errand.pending else "the final button"
+        if errand.pending and errand.pending.kind == "fill":
+            return (f"I got as far as '{target or 'a blank field'}' and stopped. I don't type private shit. "
+                    f"{steps} done, parked for you to finish.")
+        return (f"Okay, I set it all up and stopped dead at '{target}' — that's the part that actually commits. "
+                f"{steps} done, parked for you. Click that one yourself; I'm not pulling that trigger alone.")
+    if errand.reason == "blocked":
+        return "It tried to shove me off to some other site, so I stopped. Not walking into that blind."
+    if errand.reason == "budget":
+        return f"I worked at it {steps} and ran out of patience before finishing. Wasn't going to just start clicking shit."
+    if errand.reason == "stuck":
+        return "Got stuck on that page and couldn't make it work. Figures."
+    return (f"Did what I could without buying or sending anything — {steps}, all set up."
+            if count else "Nothing on that page needed doing, genius.")

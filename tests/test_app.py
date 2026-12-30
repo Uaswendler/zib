@@ -33,8 +33,10 @@ class FakeVoice:
 
     def start(self): ...
 
-    def say(self, text, keep=False):
+    def say(self, text, keep=False, on_sound=None):
         self.said.append(text)
+        if on_sound:
+            on_sound([0.1])
         if keep and self.is_quiet:
             self.kept += (text,)
 
@@ -529,3 +531,16 @@ def test_fading_can_be_turned_off_even_mid_film(cinema):
     assert not cinema.face.is_ghost and not cinema.voice.is_quiet
     cinema._check_gaming()
     assert not cinema.face.is_ghost
+
+
+def test_roast_me_goes_from_his_words_to_a_clip(qt, make_zib, monkeypatch, tmp_path):
+    films = []
+    monkeypatch.setattr(app_module, "ROASTS", tmp_path / "roasts")
+    monkeypatch.setattr(app_module.film, "make", lambda line, sound, path: films.append((line, path.parent.name)))
+    monkeypatch.setattr(app_module.brain, "roast", lambda image, earlier: "Nice tabs.")
+    zib = _ready_zib(qt, make_zib)
+    zib.screen.grab = lambda: "picture"
+    zib.mind._roasts._see = zib.screen.grab
+    zib.mind._do_hear("Roast me")  # the mind has no thread of its own in these tests
+    wait_until(qt, lambda: films)
+    assert films == [("Nice tabs.", "roasts")] and "Nice tabs." in zib.voice.said

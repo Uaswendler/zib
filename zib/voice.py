@@ -78,7 +78,7 @@ class Voice:
         self._pause = 0.0
         self._unplayed = 0        # samples made but not yet heard
         self._left = 0            # the part of those in the clip playing now
-        self._held: tuple[int, str] | None = None  # taken from the queue but belongs to the next passage
+        self._held: tuple | None = None  # taken from the queue but belongs to the next passage
         self._texts: queue.Queue = queue.Queue()
         self._sounds: queue.Queue = queue.Queue(maxsize=3)
         self._lock = threading.Lock()
@@ -116,13 +116,16 @@ class Voice:
     def begin_reply(self) -> None:
         self.has_sounded = False
 
-    def say(self, text: str, keep: bool = False) -> None:
-        """Queue a sentence. One to keep is held for later if a quiet spell stops it from being heard."""
+    def say(self, text: str, keep: bool = False, on_sound: Callable[[np.ndarray], None] | None = None) -> None:
+        """Queue a sentence. One to keep is held for later if a quiet spell stops it from being heard.
+
+        `on_sound` gets the finished recording, even when he is muted; it is empty if his voice failed.
+        """
         with self._lock:
             self._waiting += 1
             if keep:
                 self._kept = (*self._kept, text)
-            self._texts.put((self.turn, text))
+            self._texts.put((self.turn, text, on_sound))
 
     def hush(self) -> None:
         """Stop talking now and drop anything queued."""
@@ -154,9 +157,9 @@ class Voice:
         self._process.stdin.flush()
         return pitch_up(self._receive())
 
-    def _next_passage(self) -> tuple[int, str, int]:
+    def _next_passage(self) -> tuple[int, str, int, Callable | None]:
         """The next words to speak and how many sentences they hold. Waits for more only while he is still talking."""
-        (turn, text), self._held = self._held or self._texts.get(), None
+        (turn, text, on_sound), self._held = self._held or self._texts.get(), None
         count = 1
         while True:
             with self._lock:
@@ -167,23 +170,26 @@ class Voice:
                 if spare > 0 and turn == self.turn and not self.is_silent:
                     time.sleep(min(spare, CHECK_SECONDS))
                     continue
-                return turn, text, count
-            if following[0] != turn or len(text.split()) + len(following[1].split()) > MAX_JOINED_WORDS:
+                return turn, text, count, on_sound
+            is_alone = on_sound or following[2]  # a line being recorded is never joined to another
+            if is_alone or following[0] != turn or len(text.split()) + len(following[1].split()) > MAX_JOINED_WORDS:
                 self._held = following
-                return turn, text, count
+                return turn, text, count, on_sound
             text, count = f"{text} {following[1]}", count + 1
 
     def _synthesize(self) -> None:
         while True:
-            turn, text, count = self._next_passage()
+            turn, text, count, on_sound = self._next_passage()
             sound = np.zeros(0, np.float32)
-            if turn == self.turn and not self.is_silent:
+            if turn == self.turn and (on_sound or not self.is_silent):
                 try:
                     started = time.monotonic()
                     sound = trim(self._speak(text))
                     log.info("made %.1fs of speech in %.2fs", len(sound) / OUTPUT_RATE, time.monotonic() - started)
                 except (OSError, RuntimeError, AttributeError):
                     log.exception("could not speak")
+            if on_sound and turn == self.turn:
+                on_sound(sound)
             with self._lock:
                 self._unplayed += len(sound)
             self._sounds.put((turn, text, count, sound))

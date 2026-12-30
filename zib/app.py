@@ -10,12 +10,13 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from zib import antivirus, browser, errands, firewall, gaming, link, security, server
+from zib import antivirus, browser, errands, film, firewall, gaming, link, security, server
 from zib.busy import Busy, BusyWall
 from zib.connect import ConnectDialog, warn
 from zib.drafts import DraftsDialog
 from zib.poster import CannotPost, Poster
 from zib.posts import Drafts, Posts
+from zib.roast import Roasts, Studio
 from zib.claude import Claude, Request, open_sign_in
 from zib.ears import ATTENTION_SECONDS, Ears, is_for_zib
 from zib import brain
@@ -25,7 +26,7 @@ from zib.hotkeys import Hotkeys
 from zib.face import Face
 from zib.hands import Hands
 from zib.mind import STOPPED_LINE, Mind, is_stop
-from zib.paths import HOME, LOCK_FILE, LOG_FILE, MEMORY_FILE, POSTS_FILE, STOP_FLAG, WORKSHOP
+from zib.paths import HOME, LOCK_FILE, LOG_FILE, MEMORY_FILE, POSTS_FILE, ROASTS, STOP_FLAG, WORKSHOP
 from zib.voice import Voice
 
 QUIT_WAIT_SECONDS = 20
@@ -46,6 +47,7 @@ class Bridge(QObject):
     hearing = Signal(float)
     job = Signal(str)
     drafts = Signal()
+    roasts = Signal()
     duet = Signal(str)
     mood = Signal(float)
     state = Signal(str)
@@ -156,6 +158,7 @@ class Zib:
         busy = self._busy = Busy(self.bridge.job.emit)
         self._drafts, self._drafts_window = Drafts(POSTS_FILE), None
         self._poster = Poster(HOME, is_blocked=lambda: self.claude.is_busy and self.claude.kind == "screen")
+        self._studio = Studio(ROASTS, busy.during("making your clip...", film.make), self.voice.say, lambda: self.voice.is_busy)
         self._claude_labels: dict[int, int] = {}  # which label belongs to which request, by its id()
         self.mind = Mind(MEMORY_FILE, self.voice, self.bridge.state.emit, self.bridge.mood.emit,
                          start_claude=self._start_claude, on_duet=self.bridge.duet.emit,
@@ -170,7 +173,9 @@ class Zib:
                          start_scan=busy.until_done("scanning for viruses...", self._scanner.start),
                          wall=BusyWall(firewall.Firewall(), busy), link=self._link,
                          posts=Posts(self._drafts, busy.during("drafting a post...", brain.draft_posts), self.voice.say,
-                                     self.bridge.drafts.emit))
+                                     self.bridge.drafts.emit),
+                         roasts=Roasts(self.screen.grab, busy.during("judging you...", brain.roast), self.voice.say,
+                                       self._studio.film, self.bridge.roasts.emit))
         self.claude = Claude(self._claude_done)
         self.ears = Ears(self._heard, self._is_talking, self.bridge.hearing.emit, self._kept_talking,
                          lambda: self.mind.is_waiting_for_yes)
@@ -195,6 +200,7 @@ class Zib:
         self.bridge.hearing.connect(self.face.set_hearing)
         self.bridge.job.connect(self.face.set_job, Qt.QueuedConnection)  # always in the order sent
         self.bridge.drafts.connect(self._show_drafts)
+        self.bridge.roasts.connect(self._show_roasts)
         self.bridge.duet.connect(self._open_duet)
         self.bridge.mood.connect(self.face.set_mood)
         self.bridge.state.connect(self._set_state)
@@ -508,6 +514,10 @@ class Zib:
         except browser.CannotBrowse as problem:
             self.face.say(str(problem))
 
+    def _show_roasts(self) -> None:
+        ROASTS.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROASTS)))
+
     def _show_drafts(self) -> None:
         if self._drafts_window is None:
             self._drafts_window = DraftsDialog(self._drafts, self._app.clipboard().setText, self._poster)
@@ -614,6 +624,9 @@ class Zib:
         menu.addAction("Sign in to Claude...", self._sign_in)
         menu.addAction("Things Claude Code made", self._open_projects)
         menu.addAction("Windows microphone settings", lambda: QDesktopServices.openUrl(QUrl("ms-settings:sound")))
+        if self._is_ready:
+            menu.addAction("Roast me", lambda: self._typed("Roast me"))
+        menu.addAction("Show my roasts", self._show_roasts)
         menu.addAction("Post drafts...", self._show_drafts)
         if self._poster.account:
             menu.addAction(f"Let me post to Bluesky ({'on' if self._poster.is_on else 'off'})", self._toggle_posting)

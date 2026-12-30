@@ -272,3 +272,35 @@ def test_hushing_him_yourself_drops_kept_lines():
     rig.voice.say("tea", keep=True)
     rig.voice.hush()
     assert rig.voice.end_quiet() == ()
+
+
+def test_a_recorded_line_is_handed_over_whole_and_on_its_own():
+    rig, heard = Rig().run(), []
+    rig.voice.say("Before.")
+    rig.voice.say("Nice tabs.", on_sound=heard.append)
+    rig.voice.say("After.")
+    rig.finish()
+    assert "Nice tabs." in rig.made and len(heard) == 1 and len(heard[0]) > OUTPUT_RATE * 0.2
+
+
+def test_a_muted_line_is_still_recorded_but_not_played():
+    rig, heard = Rig().run(), []
+    rig.voice.is_muted = True
+    rig.voice.say("Ha.", on_sound=heard.append)
+    rig.finish()
+    assert len(heard) == 1 and len(heard[0]) and not rig.streams
+
+
+def test_a_hushed_line_is_not_recorded_and_a_broken_voice_says_so():
+    rig, heard = Rig(), []
+    rig.voice.say("Ha.", on_sound=heard.append)
+    rig.voice.hush()
+    rig.run().finish()
+    assert not heard
+
+    def broken(text):
+        raise OSError("gone")
+    rig.voice._speak = broken
+    rig.voice.say("Ha.", on_sound=heard.append)
+    rig.finish()
+    assert len(heard) == 1 and not len(heard[0])

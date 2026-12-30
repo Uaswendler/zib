@@ -19,6 +19,7 @@ posting.json
 posted.jsonl
 posts.broken-*.json
 /browser/
+/roasts/
 /errands/
 /claude_link/
 *.log

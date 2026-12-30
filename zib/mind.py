@@ -12,6 +12,7 @@ from pathlib import Path
 
 from zib import antivirus, brain, browser, clipboard, errands, firewall, gate, link as letters, memory as store, mood, reminders as rem, security as sec
 from zib.claude import CommandWindowOpened, LimitReached, NotSignedIn, Request, ScreenControlMissing
+from zib.errands import parked_line
 from zib.eyes import CannotSee
 from zib.screen import CannotSeeScreen
 from zib.hands import CannotDo, names_target, was_asked_for
@@ -85,27 +86,6 @@ _TRANSACT = re.compile(
     r"\b(add .{0,30} to (my |the )?(cart|basket|bag)|put .{0,30} in (my |the )?(cart|basket|bag)|add to cart|"
     r"buy|order|re-?order|purchase|check ?out|book|reserve|sign .{0,15} up|sign up|register for|"
     r"fill (in|out)|apply for|subscribe to|schedule|rsvp)\b", re.I)
-
-
-def parked_line(errand: gate.ParkedErrand) -> str:
-    """How Zib reports a prep-and-park errand out loud — blunt, and honest about what he did NOT do."""
-    count = len(errand.steps)
-    steps = f"{count} step{'s' if count != 1 else ''}"
-    if errand.reason == "committed":
-        target = errand.pending.target if errand.pending else "the final button"
-        if errand.pending and errand.pending.kind == "fill":
-            return (f"I got as far as '{target or 'a blank field'}' and stopped. I don't type private shit. "
-                    f"{steps} done, parked for you to finish.")
-        return (f"Okay, I set it all up and stopped dead at '{target}' — that's the part that actually commits. "
-                f"{steps} done, parked for you. Click that one yourself; I'm not pulling that trigger alone.")
-    if errand.reason == "blocked":
-        return "It tried to shove me off to some other site, so I stopped. Not walking into that blind."
-    if errand.reason == "budget":
-        return f"I worked at it {steps} and ran out of patience before finishing. Wasn't going to just start clicking shit."
-    if errand.reason == "stuck":
-        return "Got stuck on that page and couldn't make it work. Figures."
-    return (f"Did what I could without buying or sending anything — {steps}, all set up."
-            if count else "Nothing on that page needed doing, genius.")
 # What the user says that actually points at a web page to read, so Zib only ever fetches on request.
 _ERRAND = re.compile(
     r"https?://\S+"
@@ -193,7 +173,7 @@ class Mind(threading.Thread):
                  guard_scan: Callable[[], list[str]] = lambda: [],
                  start_scan: Callable[[antivirus.Target, Callable[[list[str]], None]], bool] = lambda target, done: False,
                  in_background: Callable[[Callable[[], None]], None] = antivirus.in_background,
-                 wall: firewall.Firewall | None = None, link=None, posts=None,
+                 wall: firewall.Firewall | None = None, link=None, posts=None, roasts=None,
                  clip: Callable[[str, str, store.Memory], list[str]] = brain.clip,
                  read_clipboard: Callable[[], str] = clipboard.read_text,
                  read_web: Callable[[str], tuple[str, str]] = browser.read_page,
@@ -211,7 +191,7 @@ class Mind(threading.Thread):
         self._see_screen, self._read_screen = see_screen, read_screen
         self._notice_fn = notice
         self._checkup, self._guard_scan, self._start_scan = checkup, guard_scan, start_scan
-        self._wall, self._link, self._posts = wall, link, posts
+        self._wall, self._link, self._posts, self._roasts = wall, link, posts, roasts
         self._clip, self._read_clipboard = clip, read_clipboard
         self._read_web, self._web_errand = read_web, web_errand
         self._run_errand, self._errand_step, self._open_session = run_errand, errand_step, open_session
@@ -339,6 +319,9 @@ class Mind(threading.Thread):
         sent = self._posts.hear(text, sent) if self._posts else sent
         if sent:  # passed on whole before any yes or no: "tell Claude yes, block it" approves nothing here
             self._report([sent], text, letters.HANDLED_NOTE)
+            return
+        if self._roasts and (line := self._roasts.hear(text)):  # it has said this itself
+            self._report([], text, line)
             return
         if offered and (_YES.fullmatch(text) or firewall.is_yes(text, offered)):
             if isinstance(offered, firewall.Job):

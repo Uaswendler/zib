@@ -1,5 +1,8 @@
 import contextlib
+import io
 import json
+
+import pytest
 
 from zib import brain
 from zib.brain import clean_for_speech, parse_reflection, parse_requests, split_sentences
@@ -120,3 +123,14 @@ def test_system_prompt_reflects_how_long_they_have_known_each_other():
     close = system_prompt(Memory(days_known=40), today="Mon")
     assert "40 days" in close
     assert "attached" in close.lower()  # the long-haul stage
+
+
+@pytest.mark.parametrize("raw, line", [
+    ('"Nice tabs."', "Nice tabs."), ('"Real" in the name? Sure.', '"Real" in the name? Sure.'),
+    ('"Go" and "stop"', '"Go" and "stop"'), ("*sighs* Nice tabs.", "Nice tabs.")])
+def test_a_roast_loses_only_quotes_around_the_whole_line(monkeypatch, raw, line):
+    sent = []
+    monkeypatch.setattr(brain, "_post", lambda body: sent.append(body) or io.BytesIO(json.dumps({"message": {"content": raw}}).encode()))
+    assert brain.roast("picture", ("Old one.",)) == line
+    system, asked = sent[0]["messages"]
+    assert "Old one." in system["content"] and asked["images"] == ["picture"]
