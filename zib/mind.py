@@ -217,6 +217,7 @@ class Mind(threading.Thread):
         self._run_errand, self._errand_step, self._open_session = run_errand, errand_step, open_session
         self._in_background, self._guard_lock = in_background, threading.Lock()
         self.notices = True  # pipe up unprompted about what he sees (only when a sense is on)
+        self.is_quiet = False  # something is fullscreen, so no chatter
         self.guards = True  # watch the system for threats in the background and warn out loud
         self.browsing = True  # may fetch and read a web page the user points him at (read-only)
         self._last_notice = time.monotonic()
@@ -619,7 +620,7 @@ class Mind(threading.Thread):
         finally:
             self._guard_lock.release()
         for alert in alerts:
-            self._voice.say(alert)
+            self._voice.say(alert, keep=True)
         if alerts:
             self._last_chat = time.monotonic()
 
@@ -641,10 +642,10 @@ class Mind(threading.Thread):
         self._reminders = waiting
         rem.save(self._reminders_path, self._reminders)
         for reminder in ready:
-            if self._is_napping:
-                self._voice.say(f"Oi. You told me to remind you: {reminder.text}.")
+            if self._is_napping or self.is_quiet:
+                self._voice.say(f"Oi. You told me to remind you: {reminder.text}.", keep=True)
             else:
-                self._respond({"role": "user", "content": reminder_cue(reminder.text)})
+                self._respond({"role": "user", "content": reminder_cue(reminder.text)}, keep=True)
 
     def _do_action(self, action: str) -> None:
         try:
@@ -690,8 +691,9 @@ class Mind(threading.Thread):
     def _do_idle(self, _value) -> None:
         self._fire_due_reminders()  # fires even while napping (speech only, no model)
         self._guard_tick()  # watches for threats even while napping (templated warnings, no model)
-        if self._is_napping:
-            return  # thinking now would load the brain back onto the graphics card
+        if self._is_napping or self.is_quiet:  # thinking now would load the brain back onto the graphics card
+            self._has_pestered |= self.is_quiet and self.seconds_since_chat() > PESTER_AFTER_SECONDS  # busy, not rude
+            return
         if self._voice.is_busy:
             self._last_chat = time.monotonic()
         elif self._unreflected and self.seconds_since_chat() > REFLECT_AFTER_SECONDS:
@@ -733,10 +735,10 @@ class Mind(threading.Thread):
                 log.warning("glance failed", exc_info=True)
         return None
 
-    def _respond(self, message: dict) -> list[Request]:
+    def _respond(self, message: dict, keep: bool = False) -> list[Request]:
         self._on_state("thinking")
         try:
-            requests = self._answer(message)
+            requests = self._answer(message, keep)
         finally:
             self._on_state("idle")
         if not requests:  # otherwise act first; speed matters more there
@@ -752,7 +754,7 @@ class Mind(threading.Thread):
         except Exception:
             log.warning("could not read ahead", exc_info=True)
 
-    def _answer(self, message: dict) -> list[Request]:
+    def _answer(self, message: dict, keep: bool = False) -> list[Request]:
         turn, said, forget_count = self._voice.turn, [], self._forget_count
         started = time.monotonic()
         requests: list[Request] = []
@@ -768,7 +770,7 @@ class Mind(threading.Thread):
             if not said:
                 log.info("first sentence after %.2fs", time.monotonic() - started)
             said.append(sentence)
-            self._voice.say(sentence)
+            self._voice.say(sentence, keep)
         if not said and not requests and turn == self._voice.turn:
             raise RuntimeError("the model returned an empty reply")
         if turn != self._voice.turn and not self._voice.has_sounded:

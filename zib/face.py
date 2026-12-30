@@ -15,6 +15,9 @@ BUBBLE = QRectF(10, 8, 300, 132)
 CENTER = QPointF(160, 262)
 INK = body.INK
 BUBBLE_SECONDS = 6.0
+GHOST_OPACITY = 0.12        # how much of him shows while something is fullscreen
+GHOST_TALKING_OPACITY = 0.9  # but his words must be readable
+FADE_STEP = 0.06            # per frame, so about half a second
 FRAME_MS = 33
 STATUS = {"waking": "waking up...", "thinking": "thinking...", "nap": "napping", "deaf": "mic off", "idle": ""}
 
@@ -144,12 +147,29 @@ class Face(QWidget):
             "QLineEdit:focus{border-color:#e4572e;}")
         self._input.returnPressed.connect(self._send)
         self._input.hide()
+        self.is_ghost, self._opacity = False, 1.0
         self._timer = QTimer(self, interval=FRAME_MS, timeout=self._tick)
         self._timer.start()
 
     def say(self, text: str) -> None:
         self._text, self._text_until = text, time.monotonic() + BUBBLE_SECONDS
         self._woke()
+
+    def set_ghost(self, is_ghost: bool) -> None:
+        """Fade almost away and let clicks through to whatever is behind him, or come back."""
+        if is_ghost == self.is_ghost:
+            return
+        self.is_ghost = is_ghost
+        self._target = self._home or self._target
+        if self.windowHandle() is not None:
+            self.windowHandle().setFlag(Qt.WindowTransparentForInput, is_ghost)
+
+    def _fade(self, now: float) -> None:
+        aim = 1.0 if not self.is_ghost else GHOST_TALKING_OPACITY if now < self._text_until else GHOST_OPACITY
+        gap = aim - self._opacity
+        if gap:
+            self._opacity = aim if abs(gap) <= FADE_STEP else self._opacity + math.copysign(FADE_STEP, gap)
+            self.setWindowOpacity(self._opacity)
 
     def set_level(self, level: float) -> None:
         self._level = level
@@ -230,7 +250,7 @@ class Face(QWidget):
             self._target = self._home
         if self._press is not None:
             return  # don't fight the user dragging him
-        idle = (self.state == "idle" and not self.job and not self._input.isVisible() and now > self._text_until
+        idle = (self.state == "idle" and not self.is_ghost and not self.job and not self._input.isVisible() and now > self._text_until
                 and now - self._active_at > IDLE_BEFORE_WANDER)
         if not idle:
             self._target = self._home
@@ -266,6 +286,7 @@ class Face(QWidget):
         if self._level > 0:
             self._text_until = max(self._text_until, now + 2)
         self._wander(now)
+        self._fade(now)
         self.update()
 
     def mousePressEvent(self, event) -> None:

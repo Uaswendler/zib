@@ -226,3 +226,49 @@ def test_muted_he_shows_the_words_and_opens_no_speaker(monkeypatch):
     rig.voice.say("Fine.")
     rig.run().finish()
     assert rig.shown == ["Fine."] and not rig.streams and not rig.made
+
+
+def test_quiet_silences_him_without_touching_the_users_own_mute():
+    voice = Voice(lambda text: None, lambda level: None)
+    assert not voice.is_silent
+    voice.is_quiet = True
+    assert voice.is_silent and not voice.is_muted
+    voice.is_quiet, voice.is_muted = False, True
+    assert voice.is_silent
+
+
+ALERTS = [f"Warning number {n} " + "about something new on your computer " * 3 for n in range(3)]
+
+
+def test_kept_lines_survive_quiet_and_a_nap(monkeypatch):
+    monkeypatch.setattr(vc, "SILENT_READ_SECONDS_PER_WORD", 0.01)
+    rig = Rig().run()
+    rig.voice.is_quiet = True
+    for line in ALERTS:
+        rig.voice.say(line, keep=True)
+    rig.voice.say("just chat")
+    time.sleep(0.1)
+    rig.voice.hush()  # napping hushes him
+    rig.finish()
+    assert rig.voice.end_quiet() == tuple(ALERTS) and not rig.streams
+    assert rig.voice.end_quiet() == ()
+
+
+def test_a_line_cut_off_by_quiet_is_kept_but_a_heard_one_is_not():
+    rig = Rig(pace=0.05).run()
+    rig.voice.say("Take the pizza out.", keep=True)
+    while not rig.voice.has_sounded:
+        time.sleep(0.005)
+    rig.voice.is_quiet = True
+    rig.finish()
+    assert rig.voice.end_quiet() == ("Take the pizza out.",)
+    rig.voice.say("Take the pizza out.", keep=True)
+    rig.finish()
+    assert rig.voice.end_quiet() == ()
+
+
+def test_hushing_him_yourself_drops_kept_lines():
+    rig = Rig()
+    rig.voice.say("tea", keep=True)
+    rig.voice.hush()
+    assert rig.voice.end_quiet() == ()

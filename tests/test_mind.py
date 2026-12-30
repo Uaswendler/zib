@@ -5,6 +5,7 @@ import pytest
 
 from zib import antivirus, browser, firewall, gate, link
 from zib import mind as mind_module
+from zib import reminders as rem
 from zib import security as sec
 from zib.claude import NotSignedIn, Request
 from zib.hands import CannotDo
@@ -21,7 +22,7 @@ class FakeVoice:
     def __init__(self):
         self.turn, self.said = 0, []
 
-    def say(self, text):
+    def say(self, text, keep=False):
         self.said.append(text)
 
 
@@ -877,3 +878,18 @@ def test_drafting_a_post_skips_the_model_and_starts_nothing_else(tmp_path):
     assert voice.said == ["Three drafts."] and not thoughts and not started
     mind._do_hear("tell claude to draft a post")
     assert voice.said[-1] == "Told Claude."
+
+
+def test_he_keeps_his_chatter_to_himself_while_quiet_but_not_reminders(tmp_path):
+    mind, voice, _ = make(tmp_path)
+    mind._last_chat = time.monotonic() - 100_000
+    mind.is_quiet = True
+    mind._reminders = (rem.Reminder(time.time() - 1, "tea"),)
+    mind._is_napping = True
+    mind._do_idle(None)
+    assert ["tea" in line for line in voice.said] == [True]
+    mind._is_napping = False
+    mind._do_idle(None)
+    mind.is_quiet = False
+    mind._do_idle(None)
+    assert len(voice.said) == 1  # and he doesn't sulk about the film afterwards

@@ -155,3 +155,44 @@ def test_thinking_and_naps_win_over_the_work_label(face):
         assert face.status(time.monotonic()) == words and not face.is_working
     face.set_state("idle")
     assert face.is_working
+
+
+def _settle(face, frames=60):
+    for _ in range(frames):
+        face._tick()
+
+
+def test_a_ghost_is_faint_and_lets_clicks_through(face):
+    from PySide6.QtCore import Qt
+    face.show()
+    face.set_ghost(True)
+    _settle(face)
+    assert face.windowOpacity() == pytest.approx(fc.GHOST_OPACITY, abs=0.02)
+    assert face.windowHandle().flags() & Qt.WindowTransparentForInput
+    face.set_ghost(False)
+    _settle(face)
+    assert face.windowOpacity() == pytest.approx(1.0, abs=0.01)
+    assert not face.windowHandle().flags() & Qt.WindowTransparentForInput
+    assert face.windowHandle().flags() & Qt.WindowStaysOnTopHint
+
+
+def test_a_ghost_can_be_read_while_he_has_something_to_say(face):
+    face.show()
+    face.set_ghost(True)
+    _settle(face)
+    face.say("Oi. Tea.")
+    _settle(face)
+    assert face.windowOpacity() > 0.8
+    face._text_until = 0
+    _settle(face)
+    assert face.windowOpacity() < 0.3
+
+
+def test_a_ghost_does_not_wander_over_the_film(face):
+    face.show()
+    face.set_ghost(True)
+    face._tick()
+    face._active_at = face._next_wander = 0
+    face._text_until = 0
+    _settle(face, 5)
+    assert face._target == face._home

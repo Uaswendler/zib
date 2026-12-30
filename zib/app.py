@@ -17,7 +17,7 @@ from zib.drafts import DraftsDialog
 from zib.poster import CannotPost, Poster
 from zib.posts import Drafts, Posts
 from zib.claude import Claude, Request, open_sign_in
-from zib.ears import Ears, is_for_zib
+from zib.ears import ATTENTION_SECONDS, Ears, is_for_zib
 from zib import brain
 from zib.eyes import Eyes
 from zib.screen import Screen
@@ -30,8 +30,10 @@ from zib.voice import Voice
 
 QUIT_WAIT_SECONDS = 20
 WAKE_WAIT_SECONDS = 90
-GAME_POLL_MS = 4000             # how often to check whether a full-screen game is up
-GAME_POLLS_BEFORE_NAP = 2       # wait this many checks (~8s) so a brief flash doesn't nap him
+GAME_POLL_MS = 1000             # how often to check whether something is full-screen
+MAX_MISSED_LINES = 6            # what he had to say meanwhile, kept to say aloud afterwards
+AWAY_POLLS = 4                  # out of full screen this long before a manual wake is forgotten
+GAME_POLLS_BEFORE_NAP = 8       # wait this many checks (~8s) so a brief flash doesn't nap him
 CLAUDE_URL = "https://claude.ai"
 JOB_LABELS = {"ask": "asking Claude...", "code": "Claude Code is working...", "screen": "Claude has the mouse"}
 log = logging.getLogger(__name__)
@@ -136,6 +138,12 @@ class Zib:
         self._wants_mic = True  # changed only by the user, in the menu
         self._auto_nap_games = True   # nap while a full-screen game is up, to free the graphics card
         self._auto_napped = False     # True only when Zib napped himself, so he knows to wake himself
+        self._fades = True            # go faint and silent while something is full-screen
+        self._is_quiet = False        # doing that right now
+        self._was_called = False      # the user called him back during it
+        self._worked_at = float("-inf")  # when he was last busy with what they called him for
+        self._away_polls = 0
+        self._missed: tuple[str, ...] = ()
         self._skip_autonap = False    # the user took manual control during a game; don't fight them
         self._game_polls = 0
         self._game_timer: QTimer | None = None
@@ -298,7 +306,7 @@ class Zib:
 
     def _kept_talking(self) -> bool:
         """The user went on before Zib made a sound, so drop the early answer."""
-        if self.face.state != "thinking" and not self.voice.is_busy:
+        if self._is_quiet or (self.face.state != "thinking" and not self.voice.is_busy):
             return False
         self.voice.hush()
         return True
@@ -306,12 +314,12 @@ class Zib:
     def _heard(self, text: str) -> None:
         if is_stop(text) and self._stop_claude():
             return
-        if not text or is_for_zib(text, self.mind.seconds_since_chat()):
+        if not text or (not self._is_quiet and is_for_zib(text, self.mind.seconds_since_chat())):
             self.mind.hear(text)
 
     def _poked(self) -> None:
-        self._skip_autonap = True  # the user wants him now, even mid-game
         self.voice.hush()
+        self._call_back()
         if self.claude.kind == "screen":
             self._stop_claude()
         self.mind.pay_attention()
@@ -322,7 +330,8 @@ class Zib:
             return
         if is_stop(text) and self._stop_claude():
             return
-        self._skip_autonap = True  # the user is talking to him, even mid-game
+        self._call_back()
+        self.mind.pay_attention()
         if self.face.state == "nap":
             self._auto_napped = False
             self._toggle_nap()
@@ -330,23 +339,31 @@ class Zib:
         self.mind.hear(text)
 
     def _check_gaming(self) -> None:
-        """Nap while a full-screen game is up; wake again when the user comes back."""
-        if not self._is_ready or self._is_quitting or not self._auto_nap_games:
+        """Fade and hush while something is full-screen, and nap if it stays; come back when it ends."""
+        if not self._is_ready or self._is_quitting:
             return
         try:
             playing = gaming.game_in_front()
         except Exception:
             log.exception("could not check for a full-screen game")
             return
+        is_wanted = self._is_wanted()
+        is_steering = self.claude.is_busy and self.claude.kind == "screen"  # he must stay clickable to stop it
+        self._go_quiet(playing and self._fades and not is_wanted and not is_steering)
+        if not playing and not is_wanted:
+            self._say_missed()
+        self._away_polls = 0 if playing else self._away_polls + 1
+        if not self._auto_nap_games:
+            return
         if not playing:
             self._game_polls = 0
-            self._skip_autonap = False
+            self._skip_autonap = self._skip_autonap and self._away_polls < AWAY_POLLS
             if self.face.state == "nap" and self._auto_napped:
                 self._auto_napped = False
                 self._toggle_nap()  # back to the desktop: wake the one he put to sleep
             self._auto_napped = False
             return
-        if self.face.state == "nap" or self._skip_autonap:
+        if self.face.state == "nap" or self._skip_autonap or is_wanted:
             self._game_polls = 0
             return
         self._game_polls += 1
@@ -354,6 +371,41 @@ class Zib:
             self._game_polls = 0
             self._auto_napped = True
             self._toggle_nap()
+
+    def _call_back(self) -> None:
+        """The user wants him now, even in the middle of a game or film."""
+        self._skip_autonap = self._was_called = True
+        self._go_quiet(False)
+
+    def _is_wanted(self) -> bool:
+        """True from when the user calls him back until that chat goes quiet."""
+        now = time.monotonic()
+        if self.voice.is_busy or self.face.job or self.claude.is_busy or self.face.state == "thinking":
+            self._worked_at = now
+        self._was_called = self._was_called and min(
+            self.mind.seconds_since_chat(), now - self._worked_at) < ATTENTION_SECONDS
+        return self._was_called
+
+    def _go_quiet(self, is_quiet: bool) -> None:
+        if is_quiet == self._is_quiet:
+            return
+        self._is_quiet = self.mind.is_quiet = is_quiet
+        self.face.set_ghost(is_quiet)
+        if is_quiet:
+            self.voice.is_quiet = True
+        else:
+            self._missed = (*self._missed, *self.voice.end_quiet())[-MAX_MISSED_LINES:]
+
+    def _say_missed(self) -> None:
+        """Say the reminders and warnings that full screen kept him from saying aloud."""
+        missed, self._missed = self._missed, ()
+        for line in missed:
+            self.voice.say(line, keep=True)
+
+    def _toggle_fading(self) -> None:
+        self._fades = not self._fades
+        if not self._fades:
+            self._go_quiet(False)
 
     def _nap_pressed(self) -> None:
         """The menu Nap/Wake button: the user is taking manual control."""
@@ -387,6 +439,10 @@ class Zib:
     def _summon(self) -> None:
         """Global hotkey: grab Zib's attention from any app, so the next thing you say reaches him."""
         self.mind.pay_attention()
+        self._call_back()
+        if self._is_ready and self.face.state == "nap":
+            self._auto_napped = False
+            self._toggle_nap()
         if self._is_ready and self.face.is_deaf:
             self._toggle_mic()  # open the mic so they can actually talk
         self.face.raise_()
@@ -539,6 +595,7 @@ class Zib:
             menu.addAction("What you remember...", lambda: MemoryDialog(self.mind.memory, self.mind.remove).exec())
         auto = "on" if self._auto_nap_games else "off"
         menu.addAction(f"Auto-nap while gaming ({auto})", self._toggle_autonap)
+        menu.addAction(f"Fade out in full screen ({'on' if self._fades else 'off'})", self._toggle_fading)
         pipes = "on" if self.mind.notices else "off"
         menu.addAction(f"Pipe up on his own ({pipes})", self._toggle_notice)
         guard = "on" if self.mind.guards else "off"

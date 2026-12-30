@@ -25,16 +25,22 @@ class FakeEars:
 
 
 class FakeVoice:
-    is_busy = is_muted = has_sounded = False
-    turn = 0
+    is_busy = is_muted = is_quiet = has_sounded = False
+    turn, kept = 0, ()
 
     def __init__(self, on_sentence, on_level):
         self.said = []
 
     def start(self): ...
 
-    def say(self, text):
+    def say(self, text, keep=False):
         self.said.append(text)
+        if keep and self.is_quiet:
+            self.kept += (text,)
+
+    def end_quiet(self):
+        self.is_quiet, kept, self.kept = False, self.kept, ()
+        return kept
 
     def hush(self): ...
     def close(self): ...
@@ -403,3 +409,123 @@ def test_a_failed_off_switch_is_said_out_loud(qt, make_zib, monkeypatch):
     zib._toggle_posting()
     zib._disconnect_bluesky()
     assert told == ["It's still on.", "It's still on."]
+
+
+# ---- fading out while something is fullscreen
+
+@pytest.fixture
+def cinema(qt, make_zib, monkeypatch):
+    """A ready Zib with auto-nap off, and a switch for whether something is fullscreen."""
+    zib = _ready_zib(qt, make_zib)
+    zib._auto_nap_games = False
+    zib.showing = [True]
+    monkeypatch.setattr(app_module.gaming, "game_in_front", lambda: zib.showing[0])
+    zib.mind._last_chat = time.monotonic() - 1000
+    return zib
+
+
+def test_he_fades_and_goes_silent_at_once_and_comes_back(cinema):
+    cinema._check_gaming()
+    assert cinema.face.is_ghost and cinema.voice.is_quiet and cinema.mind.is_quiet
+    cinema.showing[0] = False
+    cinema._check_gaming()
+    assert not cinema.face.is_ghost and not cinema.voice.is_quiet and not cinema.mind.is_quiet
+
+
+def test_your_own_mute_survives_a_film(cinema):
+    cinema.voice.is_muted = True
+    cinema._check_gaming()
+    cinema.showing[0] = False
+    cinema._check_gaming()
+    assert cinema.voice.is_muted
+
+
+def test_the_film_cannot_talk_to_him_or_cut_him_off(cinema, monkeypatch):
+    heard = []
+    monkeypatch.setattr(cinema.mind, "hear", heard.append)
+    cinema._check_gaming()
+    cinema._heard("Zib, open Spotify")
+    assert not heard and not cinema._kept_talking()
+    cinema.showing[0] = False
+    cinema._check_gaming()
+    cinema._heard("Zib, open Spotify")
+    assert heard == ["Zib, open Spotify"]
+
+
+def test_a_missed_reminder_is_said_once_when_the_film_ends(cinema):
+    cinema._check_gaming()
+    cinema.voice.say("tea", keep=True)
+    cinema.voice.say("just chat")
+    del cinema.voice.said[:]
+    cinema.showing[0] = False
+    cinema._check_gaming()
+    cinema._check_gaming()
+    assert cinema.voice.said == ["tea"]
+
+
+def test_the_hotkey_does_not_read_the_backlog_over_the_film(cinema):
+    cinema._check_gaming()
+    cinema.voice.say("tea", keep=True)
+    del cinema.voice.said[:]
+    cinema._summon()
+    cinema._check_gaming()
+    assert not cinema.voice.said
+    cinema.mind._last_chat = time.monotonic() - 1000
+    cinema._check_gaming()  # faded again, and the reminder is still waiting
+    cinema.showing[0] = False
+    cinema._check_gaming()
+    assert cinema.voice.said == ["tea"]
+
+
+def test_he_stays_while_working_on_what_you_called_him_for(cinema):
+    cinema._summon()
+    cinema.mind._last_chat = time.monotonic() - 1000
+    cinema.face.job = "reading a page..."
+    cinema._check_gaming()
+    cinema.face.job = ""
+    cinema._check_gaming()  # finished this second; the answer is about to be said
+    assert not cinema.face.is_ghost
+    cinema._worked_at -= 1000
+    cinema._check_gaming()
+    assert cinema.face.is_ghost
+
+
+def test_he_stays_clickable_while_claude_has_the_mouse(cinema, monkeypatch):
+    monkeypatch.setattr(cinema.claude, "is_busy", True)
+    monkeypatch.setattr(cinema.claude, "kind", "screen")
+    cinema._check_gaming()
+    assert not cinema.face.is_ghost
+
+
+def test_the_hotkey_brings_him_back_until_the_chat_goes_quiet(cinema):
+    cinema._check_gaming()
+    cinema._summon()
+    assert not cinema.face.is_ghost and not cinema.voice.is_quiet
+    cinema._check_gaming()
+    assert not cinema.face.is_ghost
+    cinema.mind._last_chat = time.monotonic() - 1000
+    cinema._check_gaming()
+    assert cinema.face.is_ghost
+
+
+def test_the_hotkey_wakes_him_from_a_game_nap_and_he_stays_up_while_you_talk(cinema):
+    cinema._auto_nap_games = True
+    for _ in range(app_module.GAME_POLLS_BEFORE_NAP):
+        cinema._check_gaming()
+    assert cinema.face.state == "nap" and cinema.face.is_ghost
+    cinema._summon()
+    assert cinema.face.state != "nap" and cinema.ears.is_open
+    cinema.showing[0] = False  # his own window is in front now
+    cinema._check_gaming()
+    cinema.showing[0] = True
+    for _ in range(app_module.GAME_POLLS_BEFORE_NAP + 1):
+        cinema._check_gaming()
+    assert cinema.face.state != "nap" and not cinema.face.is_ghost
+
+
+def test_fading_can_be_turned_off_even_mid_film(cinema):
+    cinema._check_gaming()
+    cinema._toggle_fading()
+    assert not cinema.face.is_ghost and not cinema.voice.is_quiet
+    cinema._check_gaming()
+    assert not cinema.face.is_ghost

@@ -88,13 +88,19 @@ class Voice:
         self._leash: Leash | None = None
         self.has_sounded = False  # True once this reply is audible
         self.turn = 0
-        self.is_muted = False
+        self.is_muted = False  # the user's own choice
+        self.is_quiet = False  # something is fullscreen
+        self._kept: tuple[str, ...] = ()  # lines that must be heard, until they have been
 
     @property
     def is_busy(self) -> bool:
         """True while speaking, plus a short tail so Zib never hears itself."""
         with self._lock:
             return self._waiting > 0 or time.monotonic() - self._quiet_since < ECHO_TAIL_SECONDS
+
+    @property
+    def is_silent(self) -> bool:
+        return self.is_muted or self.is_quiet
 
     def start(self) -> None:
         for target in (self._synthesize, self._play):
@@ -110,14 +116,32 @@ class Voice:
     def begin_reply(self) -> None:
         self.has_sounded = False
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, keep: bool = False) -> None:
+        """Queue a sentence. One to keep is held for later if a quiet spell stops it from being heard."""
         with self._lock:
             self._waiting += 1
-        self._texts.put((self.turn, text))
+            if keep:
+                self._kept = (*self._kept, text)
+            self._texts.put((self.turn, text))
 
     def hush(self) -> None:
         """Stop talking now and drop anything queued."""
-        self.turn += 1
+        with self._lock:
+            self.turn += 1
+            if not self.is_quiet:
+                self._kept = ()
+
+    def end_quiet(self) -> tuple[str, ...]:
+        """Allow sound again, and hand back the kept lines nobody heard."""
+        with self._lock:
+            self.is_quiet = False  # before the new turn, so nothing made silent can belong to it
+            self.turn += 1
+            missed, self._kept = self._kept, ()
+        return missed
+
+    def _delivered(self, text: str) -> None:
+        with self._lock:
+            self._kept = tuple(line for line in self._kept if line not in text)
 
     def _receive(self) -> np.ndarray:
         size = self._process.stdout.read(4)
@@ -140,7 +164,7 @@ class Voice:
             try:
                 following = self._texts.get_nowait()
             except queue.Empty:
-                if spare > 0 and turn == self.turn and not self.is_muted:
+                if spare > 0 and turn == self.turn and not self.is_silent:
                     time.sleep(min(spare, CHECK_SECONDS))
                     continue
                 return turn, text, count
@@ -153,7 +177,7 @@ class Voice:
         while True:
             turn, text, count = self._next_passage()
             sound = np.zeros(0, np.float32)
-            if turn == self.turn and not self.is_muted:
+            if turn == self.turn and not self.is_silent:
                 try:
                     started = time.monotonic()
                     sound = trim(self._speak(text))
@@ -214,11 +238,13 @@ class Voice:
             log.warning("could not close the speaker", exc_info=True)
 
     def _output(self, turn: int, text: str, sound: np.ndarray) -> None:
-        if not len(sound) or self.is_muted:
+        if not len(sound) or self.is_silent:
             self._close_stream()
             deadline = time.monotonic() + len(text.split()) * SILENT_READ_SECONDS_PER_WORD
             while time.monotonic() < deadline and turn == self.turn:
                 time.sleep(0.05)
+            if turn == self.turn and not self.is_quiet:
+                self._delivered(text)  # the user muted him, so reading it is all they wanted
             return
         if self._stream is None:
             self._stream = self._open_stream()
@@ -228,7 +254,7 @@ class Voice:
                 self._play_silence(missing)
         self.has_sounded = True
         for start in range(0, len(sound), BLOCK):
-            if turn != self.turn or self.is_muted:
+            if turn != self.turn or self.is_silent:
                 self._close_stream(is_now=True)
                 return
             block = sound[start:start + BLOCK]
@@ -236,6 +262,7 @@ class Voice:
             self._stream.write(block.reshape(-1, 1))
             with self._lock:
                 self._unplayed, self._left = self._unplayed - len(block), self._left - len(block)
+        self._delivered(text)
         self._rested, self._pause = 0, pause_after(text)
 
     def close(self) -> None:
