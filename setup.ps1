@@ -36,10 +36,10 @@ $OTHER_DOWNLOADS_GB = @{ cpu = 5; gpu = 9 }   # Ollama, Python, his voice, his e
 # Smallest card memory (MB, a little under the advertised size), model, download in GB
 $BRAINS = @(
   @{ From = 22000; Model = "qwen3.6:35b-a3b"; GB = 24 },
-  @{ From = 10800; Model = "qwen3.5:9b"; GB = 8 },
-  @{ From = 5800; Model = "qwen3.5:4b"; GB = 4 },
-  @{ From = 0; Model = "qwen3.5:2b"; GB = 3 }
+  @{ From = 7500; Model = "qwen3.5:9b"; GB = 7 },   # uses 5.4 GB
+  @{ From = 0; Model = "qwen3.5:4b"; GB = 4 }       # uses 3 GB. The 2b version often says nothing at all
 )
+$BIG_BRAIN = $BRAINS[0].Model   # anything else gets extra checks before it acts: see zib/careful.py
 
 function Say($text) { Write-Host "`n>> $text" -ForegroundColor Cyan }
 
@@ -229,6 +229,7 @@ function Write-Launcher($plan) {
   $lines = @("@echo off", "rem Written by setup.ps1", "setlocal", "cd /d `"%~dp0`"", "set `"ZIB_HOME=%~dp0.`"",
              "set `"ZIB_KOKORO_VENV=%~dp0speech\venv`"", "if not defined ZIB_MODEL set `"ZIB_MODEL=$($plan.model)`"",
              "if not defined ZIB_SPEECH set `"ZIB_SPEECH=$($plan.speech)`"",
+             "if not defined ZIB_CAREFUL set `"ZIB_CAREFUL=$([int]($plan.model -ne $BIG_BRAIN))`"",
              "start `"`" `"%~dp0venv\Scripts\pythonw.exe`" -m zib.watchdog")
   if ($DryRun) { Write-Output "WRITE start-zib.cmd"; $lines | ForEach-Object { Write-Output "  $_" }; return }
   $launcher = Join-Path $ZibHome "start-zib.cmd"
@@ -267,7 +268,8 @@ Write-Host "  Graphics card   $($plan.card)$memory"
 Write-Host "  Brain           $($plan.model)"
 Write-Host "  Download        about $($plan.download_gb) GB$extra, less if you already have some of it"
 Write-Host "  Also installs   Ollama, if you don't have it, and shortcuts on your desktop and Start menu"
-if ($plan.card_mb -lt 5800) { Write-Host "  He'll work, but slowly and less cleverly: he's happiest with 8 GB of graphics memory or more." -ForegroundColor Yellow }
+if ($plan.card_mb -lt 3500) { Write-Host "  Without a graphics card with 4 GB or more he takes about 10 seconds to answer." -ForegroundColor Yellow }
+elseif ($plan.card_mb -lt 7500) { Write-Host "  He'll work, but he's sharper with 8 GB of graphics memory or more." -ForegroundColor Yellow }
 if (-not ($Yes -or $DryRun) -and (Read-Host "`nGo ahead? (y/n)") -notmatch '^\s*y') { Write-Host "Nothing was installed."; return }
 
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $ZibHome "tools\python"

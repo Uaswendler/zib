@@ -1,11 +1,12 @@
 """Talks to the local model, on Basalt or Ollama."""
 import json
+import logging
 import os
 import re
 import urllib.request
 from collections.abc import Iterator
 
-from zib import basalt, gate
+from zib import basalt, careful, gate
 from zib.claude import Request
 from zib.memory import Memory
 from zib.persona import system_prompt
@@ -16,6 +17,7 @@ OLLAMA_URL = os.environ.get("ZIB_OLLAMA_URL", "http://127.0.0.1:11434")
 MODEL = os.environ.get("ZIB_MODEL", "qwen3.6:35b-a3b")
 KEEP_ALIVE = os.environ.get("ZIB_KEEP_ALIVE", "60m")
 CONTEXT_TOKENS = 6144
+log = logging.getLogger("zib.brain")
 MAX_REPLY_TOKENS = 220
 MAX_ACTIONS = 3
 TIMEOUT_SECONDS = 300
@@ -110,7 +112,7 @@ def parse_requests(text: str) -> list[Request]:
 
 
 def _messages(memory: Memory, history: tuple[dict, ...]) -> list[dict]:
-    return [{"role": "system", "content": system_prompt(memory)}, *history]
+    return [{"role": "system", "content": system_prompt(memory) + (careful.HINT if careful.IS_ON else "")}, *history]
 
 
 def reply(memory: Memory, history: tuple[dict, ...]) -> Iterator[str | Request]:
@@ -118,8 +120,8 @@ def reply(memory: Memory, history: tuple[dict, ...]) -> Iterator[str | Request]:
 
     A bracket at the end is a request for Claude; it is yielded, never spoken.
     """
-    pending = ""
-    with _post(_body(_messages(memory, history), stream=True, options={"temperature": 0.9})) as response:
+    pending, has_spoken = "", False
+    with _post(_body(_messages(memory, history), stream=True, options={"temperature": careful.TEMPERATURE if careful.IS_ON else 0.9})) as response:
         for line in response:
             chunk = json.loads(line)
             if "error" in chunk:
@@ -127,6 +129,7 @@ def reply(memory: Memory, history: tuple[dict, ...]) -> Iterator[str | Request]:
             spoken, bracket, rest = (pending + chunk["message"]["content"]).partition("[")
             spoken, fence, _ = spoken.partition("```")
             sentences, spoken = split_sentences(spoken)
+            has_spoken = has_spoken or bool(sentences)
             pending = spoken + bracket + rest
             if fence:  # it started reciting code aloud; that is a job for Claude Code
                 yield from (s for s in map(clean_for_speech, [*sentences, spoken]) if s)
@@ -135,8 +138,16 @@ def reply(memory: Memory, history: tuple[dict, ...]) -> Iterator[str | Request]:
             yield from (s for s in map(clean_for_speech, sentences) if s)
     spoken = clean_for_speech(pending.partition("[")[0])
     if spoken:
+        has_spoken = True
         yield spoken
-    yield from parse_requests(pending)
+    for request in parse_requests(pending):
+        if careful.IS_ON and not careful.is_asked_for(request.kind, history):
+            log.info("ignored an action nobody asked for: %s", request.kind)
+            if not has_spoken:
+                has_spoken = True
+                yield careful.UNASKED_LINE
+            continue
+        yield careful.with_their_time(request, history) if careful.IS_ON else request
 
 
 def look(question: str, image_b64: str, memory: Memory) -> list[str]:

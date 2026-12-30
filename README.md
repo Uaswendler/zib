@@ -6,7 +6,7 @@
 
 **A rude little alien that lives on your desktop — and runs entirely on your own machine.**
 
-![tests](https://img.shields.io/badge/tests-979%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-1052%20passing-brightgreen)
 ![python](https://img.shields.io/badge/python-3.11-blue)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![license](https://img.shields.io/badge/license-MIT-black)
@@ -69,9 +69,11 @@ It looks at your graphics card, picks a brain that fits, shows you the plan and 
 | Graphics card memory | Brain | Total download |
 |---|---|---|
 | 24 GB | `qwen3.6:35b-a3b` | about 29 GB |
-| 11 to 16 GB | `qwen3.5:9b` | about 13 GB |
-| 6 to 10 GB | `qwen3.5:4b` | about 9 GB |
-| Less, or none | `qwen3.5:2b` (slow, and not as sharp) | about 8 GB |
+| 8 to 20 GB | `qwen3.5:9b` | about 12 GB |
+| 4 to 6 GB | `qwen3.5:4b` (funny less often) | about 9 GB |
+| Less, or none | `qwen3.5:4b` (takes about 10 seconds to answer) | about 9 GB |
+
+Smaller brains get extra checks: he only opens, closes or types something if your words asked for it.
 
 You need 64-bit **Windows 10 or 11** and, ideally, an NVIDIA or AMD card. Hearing and speech run on the processor, so the whole card is left for his brain. A microphone and webcam are optional; you can type to him.
 
@@ -134,7 +136,7 @@ A PySide6 transparent always-on-top window is his body. A background "mind" thre
 C:\AI\zib\venv\Scripts\python.exe -m pytest -q
 ```
 
-979 tests, no network, no GPU required.
+1052 tests, no network, no GPU required.
 
 ## Credits
 

@@ -23,8 +23,8 @@ def run(*options):
 
 @pytest.mark.parametrize("card, model", [
     ("RTX 4090,24564", "qwen3.6:35b-a3b"), ("RTX 5080,16303", "qwen3.5:9b"), ("RTX 3060,12288", "qwen3.5:9b"),
-    ("RTX 3080,10240", "qwen3.5:4b"), ("RTX 4060,8188", "qwen3.5:4b"), ("RTX 2060,6144", "qwen3.5:4b"),
-    ("GTX 1650,4096", "qwen3.5:2b"), ("none,0", "qwen3.5:2b")])
+    ("RTX 3080,10240", "qwen3.5:9b"), ("RTX 4060,8188", "qwen3.5:9b"), ("RTX 2060,6144", "qwen3.5:4b"),
+    ("GTX 1650,4096", "qwen3.5:4b"), ("none,0", "qwen3.5:4b")])
 def test_picks_a_brain_that_fits_the_card(card, model):
     plan = json.loads(run("-PlanOnly", "-PretendCard", card))
     assert plan["model"] == model and plan["speech"] == "cpu" and plan["home"].endswith("Zib")
@@ -85,17 +85,17 @@ def test_a_dry_run_does_every_step_in_order_and_touches_nothing(tmp_path):
     home = tmp_path / "My Zib"
     out = run("-DryRun", "-ZibHome", str(home), "-PretendCard", "RTX 4060,8188")
     steps = ["uv installer", f"copy {REPO / 'zib'} to {home / 'zib'}", "--python 3.11", "requirements.txt", "C++ files", "playwright install chromium",
-             "'base.en'", "torch==2.11.0+cpu", "requirements-tts.txt", "kokoro_worker.py --download", "Ollama installer", "ollama pull qwen3.5:4b",
+             "'base.en'", "torch==2.11.0+cpu", "requirements-tts.txt", "kokoro_worker.py --download", "Ollama installer", "ollama pull qwen3.5:9b",
              "import zib.app", "WRITE start-zib.cmd"]
     places = [out.index(step) for step in steps]
     assert places == sorted(places) and not home.exists()
     launcher = out[places[-1]:]
-    assert "ZIB_MODEL=qwen3.5:4b" in launcher and "ZIB_SPEECH=cpu" in launcher and str(home) not in launcher
+    assert "ZIB_MODEL=qwen3.5:9b" in launcher and "ZIB_CAREFUL=1" in launcher and "ZIB_SPEECH=cpu" in launcher and str(home) not in launcher
 
 
 def test_speech_on_the_card_gets_the_nvidia_build(tmp_path):
     out = run("-DryRun", "-ZibHome", str(tmp_path / "z"), "-Speech", "gpu", "-PretendCard", "RTX 4090,24564")
-    assert "torch==2.11.0+cu128" in out and "'small.en'" in out and "ZIB_SPEECH=gpu" in out
+    assert "ZIB_CAREFUL=0" in out and "torch==2.11.0+cu128" in out and "'small.en'" in out and "ZIB_SPEECH=gpu" in out
 
 
 @pytest.mark.parametrize("name", ["setup.ps1", "install.ps1"])
