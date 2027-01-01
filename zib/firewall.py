@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 import psutil
 
+from zib import clean
 from zib.antivirus import in_background, is_remote, plain
 from zib.ears import NAMES
 
@@ -439,7 +440,7 @@ class Firewall:
         working = _blocked_paths(rules)
         broken = [rule.path for rule in rules if os.path.normcase(rule.path) not in working]
         if not rules:
-            return Reply(NONE_LINE)
+            return Reply(clean.tidy(NONE_LINE))
         lines = [f"I'm blocking {_names(r.path for r in rules if os.path.normcase(r.path) in working)}."] if working else []
         lines += [f"The block on {_names(broken)} is broken, so it may get through."] if broken else []
         return Reply(" ".join([*lines, *([] if is_on else [OFF_LINE])]))

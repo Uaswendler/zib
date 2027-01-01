@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from zib import clean
 from zib.firewall import LEAD
 from zib.screen import CannotSeeScreen
 
@@ -92,7 +93,7 @@ class Roasts:
             self._say(line, on_sound=lambda sound: self._film(line, sound))
         else:
             self._say(line)
-            self._say(PRIVATE_LINE)
+            self._say(clean.tidy(PRIVATE_LINE))
         return line
 
     def _line_for(self, image: str) -> tuple[str, bool]:

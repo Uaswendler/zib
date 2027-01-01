@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from zib import antivirus, brain, browser, clipboard, errands, firewall, gate, link as letters, memory as store, mood, reminders as rem, security as sec
+from zib import antivirus, brain, browser, clean, clipboard, errands, firewall, gate, link as letters, memory as store, mood, reminders as rem, security as sec
 from zib.claude import CommandWindowOpened, LimitReached, NotSignedIn, Request, ScreenControlMissing
 from zib.errands import parked_line
 from zib.eyes import CannotSee
@@ -129,12 +129,12 @@ def failure_line(error: Exception) -> str:
     if isinstance(error, CommandWindowOpened):
         return "A command window popped up, so I yanked the mouse away from Claude. You're welcome."
     if isinstance(error, ScreenControlMissing):
-        return "The screen control thing is gone. Reinstall Windows-MCP in the Claude app if you want me touching shit."
+        return clean.tidy("The screen control thing is gone. Reinstall Windows-MCP in the Claude app if you want me touching shit.")
     if isinstance(error, FileNotFoundError):
-        return "Claude Code isn't even installed. What the hell am I supposed to do with that?"
+        return clean.tidy("Claude Code isn't even installed. What the hell am I supposed to do with that?")
     if isinstance(error, subprocess.TimeoutExpired):
-        return "Claude took forever, so I hung up on it. Ask me again if you still give a shit."
-    return "Claude crapped out on me. Try again in a bit."
+        return clean.tidy("Claude took forever, so I hung up on it. Ask me again if you still give a shit.")
+    return clean.tidy("Claude crapped out on me. Try again in a bit.")
 
 
 def trim(history: tuple[dict, ...]) -> tuple[dict, ...]:
@@ -395,7 +395,7 @@ class Mind(threading.Thread):
             self._do_errand(request.text, user_text)
         elif request.kind == "do":
             if not names_target(request.text, user_text):
-                self._voice.say(VAGUE_LINE)
+                self._voice.say(clean.tidy(VAGUE_LINE))
             else:
                 self._do_action(request.text)
         elif request.kind in CONFIRM_LINES:
@@ -403,7 +403,7 @@ class Mind(threading.Thread):
             task = brain.clean_for_speech(request.text)
             task = task if len(task) <= MAX_SPOKEN_TASK else user_text
             self._offered, self._offered_at = Request(request.kind, task), time.monotonic()
-            self._voice.say(CONFIRM_LINES[request.kind].format(task=task.rstrip(".!? ")))
+            self._voice.say(clean.tidy(CONFIRM_LINES[request.kind]).format(task=task.rstrip(".!? ")))
         else:
             self._send_to_claude(request)
 
@@ -555,9 +555,9 @@ class Mind(threading.Thread):
         if target.kind in antivirus.REFUSED_LINES:
             self._voice.say(antivirus.REFUSED_LINES[target.kind])
         elif self._start_scan(target, lambda lines: self._inbox.put(("scanned", lines))):
-            self._voice.say(antivirus.STARTED_LINES[target.kind])
+            self._voice.say(clean.tidy(antivirus.STARTED_LINES[target.kind]))
         else:
-            self._voice.say(antivirus.BUSY_LINE)
+            self._voice.say(clean.tidy(antivirus.BUSY_LINE))
 
     def _do_scanned(self, lines: list[str]) -> None:
         self._report(lines, "(The Microsoft Defender scan just ended.)", antivirus.memory_note(lines))
@@ -578,7 +578,7 @@ class Mind(threading.Thread):
 
     def _change_wall(self, job: firewall.Job) -> None:
         is_started = self._wall.start(job, lambda lines: self._inbox.put(("walled", lines)))
-        self._voice.say(firewall.ASKING_LINE if is_started else firewall.BUSY_LINE)
+        self._voice.say(clean.tidy(firewall.ASKING_LINE if is_started else firewall.BUSY_LINE))
 
     def _do_walled(self, lines: list[str]) -> None:
         self._report(lines, "(The firewall change just ended.)", firewall.memory_note(lines))
@@ -643,11 +643,11 @@ class Mind(threading.Thread):
     def _send_to_claude(self, request: Request) -> None:
         if request.kind == "duet":
             self._on_duet(request.text)
-            self._voice.say(DUET_LINE)
+            self._voice.say(clean.tidy(DUET_LINE))
         elif not self._start_claude(request):
-            self._voice.say(BUSY_LINE)
+            self._voice.say(clean.tidy(BUSY_LINE))
         elif request.kind in STARTED_LINES:
-            self._voice.say(STARTED_LINES[request.kind])
+            self._voice.say(clean.tidy(STARTED_LINES[request.kind]))
 
     def _do_claude(self, result: tuple[Request, str | Exception]) -> None:
         if self._is_napping:

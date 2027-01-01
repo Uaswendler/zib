@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from zib import antivirus, browser, errands, film, firewall, gaming, link, security, server
+from zib import antivirus, browser, clean, errands, film, firewall, gaming, link, security, server
 from zib.busy import Busy, BusyWall
 from zib.connect import ConnectDialog, warn
 from zib.drafts import DraftsDialog
@@ -279,7 +279,7 @@ class Zib:
             open_sign_in()
         except OSError:
             log.exception("could not open the Claude sign-in")
-            self.face.say("I can't find Claude Code on this damn computer.")
+            self.face.say(clean.tidy("I can't find Claude Code on this damn computer."))
 
     def _set_state(self, state: str) -> None:
         if self.face.state != "nap":
@@ -332,7 +332,7 @@ class Zib:
 
     def _typed(self, text: str) -> None:
         if not self._is_ready:
-            self.face.say("I'm still waking up. Hold your damn horses.")
+            self.face.say(clean.tidy("I'm still waking up. Hold your damn horses."))
             return
         if is_stop(text) and self._stop_claude():
             return
@@ -456,6 +456,11 @@ class Zib:
 
     def _toggle_voice(self) -> None:
         self.voice.is_muted = not self.voice.is_muted
+
+    def _toggle_clean(self) -> None:
+        clean.set_on(not clean.is_on())
+        self.face.say("Fine. I'll watch my language. This is going to hurt." if clean.is_on()
+                      else "Oh thank god. I can swear again.")
 
     def _toggle_autonap(self) -> None:
         self._auto_nap_games = not self._auto_nap_games
@@ -597,6 +602,7 @@ class Zib:
             menu.addAction("Turn microphone on" if self.face.is_deaf else "Turn microphone off",
                            self._toggle_mic)
         menu.addAction("Turn voice on" if self.voice.is_muted else "Turn voice off", self._toggle_voice)
+        menu.addAction(f"Clean speech ({'on' if clean.is_on() else 'off'})", self._toggle_clean)
         menu.addAction("Let Zib see (camera)" if not self.eyes.is_on else "Stop seeing (camera off)", self._toggle_sight)
         menu.addAction("Let Zib see your screen" if not self.screen.is_on else "Stop seeing screen",
                        self._toggle_screen_sight)

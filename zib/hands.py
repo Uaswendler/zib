@@ -10,6 +10,8 @@ import urllib.parse
 from ctypes import wintypes
 from pathlib import Path
 
+from zib import clean
+
 MAX_TYPED = 500
 VOLUME_KEYS_FULL = 50  # each key press changes the volume by 2%
 APP_LIST_COMMAND = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
@@ -116,7 +118,7 @@ def is_command_window_in_front() -> bool:
 def _check_target() -> None:
     process_id, _ = _foreground_program()
     if process_id == os.getpid():
-        raise CannotDo("Click where you want it first. I'm not typing on my own damn face.")
+        raise CannotDo(clean.tidy("Click where you want it first. I'm not typing on my own damn face."))
     if is_command_window_in_front():
         raise CannotDo("Nope, that's a command window. I'm not getting blamed for whatever that breaks.")
 
@@ -174,7 +176,7 @@ def website_url(text: str) -> str:
     """Only plain web addresses; never files or other link types."""
     address = re.sub(r"^https?://", "", text.strip(), flags=re.I)
     if not re.fullmatch(r"([a-z0-9-]+\.)+[a-z]{2,}(/[^\s\\\"<>]*)?", address, re.I):
-        raise CannotDo("That's not a real website, dumbass.")
+        raise CannotDo(clean.tidy("That's not a real website, dumbass."))
     return f"https://{address}"
 
 

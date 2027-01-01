@@ -6,7 +6,7 @@ import re
 import urllib.request
 from collections.abc import Iterator
 
-from zib import basalt, careful, gate
+from zib import basalt, careful, clean, gate
 from zib.claude import Request
 from zib.memory import Memory
 from zib.persona import system_prompt
@@ -76,6 +76,15 @@ def clean_for_speech(text: str) -> str:
     return _SLURS.sub("dumbass", " ".join(_UNSPEAKABLE.sub("", _STAGE.sub(" ", plain)).split()))
 
 
+def _say_it(text: str) -> str:
+    return clean.tidy(clean_for_speech(clean.tidy(text)))  # before too, as the symbols in a half-hidden word are dropped
+
+
+def _spoken(sentences: list[str]) -> list[str]:
+    """The model's sentences as Zib will say them, without the empty ones."""
+    return [s for s in map(_say_it, sentences) if s]
+
+
 def parse_reflection(raw: str) -> tuple[list[str], str, str]:
     try:
         data = json.loads(raw)
@@ -112,7 +121,8 @@ def parse_requests(text: str) -> list[Request]:
 
 
 def _messages(memory: Memory, history: tuple[dict, ...]) -> list[dict]:
-    return [{"role": "system", "content": system_prompt(memory) + (careful.HINT if careful.IS_ON else "")}, *history]
+    said = (({**m, "content": clean.tidy(m["content"])} if m["role"] == "assistant" else m) for m in history)  # or he copies himself
+    return [{"role": "system", "content": system_prompt(memory) + (careful.HINT if careful.IS_ON else "")}, *said]
 
 
 def reply(memory: Memory, history: tuple[dict, ...]) -> Iterator[str | Request]:
@@ -132,11 +142,11 @@ def reply(memory: Memory, history: tuple[dict, ...]) -> Iterator[str | Request]:
             has_spoken = has_spoken or bool(sentences)
             pending = spoken + bracket + rest
             if fence:  # it started reciting code aloud; that is a job for Claude Code
-                yield from (s for s in map(clean_for_speech, [*sentences, spoken]) if s)
+                yield from _spoken([*sentences, spoken])
                 yield Request("code", "")
                 return
-            yield from (s for s in map(clean_for_speech, sentences) if s)
-    spoken = clean_for_speech(pending.partition("[")[0])
+            yield from _spoken(sentences)
+    spoken = _say_it(pending.partition("[")[0])
     if spoken:
         has_spoken = True
         yield spoken
@@ -159,7 +169,7 @@ def look(question: str, image_b64: str, memory: Memory) -> list[str]:
     if "error" in data:
         raise RuntimeError(data["error"])
     sentences, tail = split_sentences(data["message"]["content"] + " ")
-    return [s for s in map(clean_for_speech, [*sentences, tail]) if s]
+    return _spoken([*sentences, tail])
 
 
 def read_screen(question: str, image_b64: str, memory: Memory) -> list[str]:
@@ -171,31 +181,31 @@ def read_screen(question: str, image_b64: str, memory: Memory) -> list[str]:
     if "error" in data:
         raise RuntimeError(data["error"])
     sentences, tail = split_sentences(data["message"]["content"] + " ")
-    return [s for s in map(clean_for_speech, [*sentences, tail]) if s]
+    return _spoken([*sentences, tail])
 
 
 def clip(question: str, content: str, memory: Memory) -> list[str]:
     """Answer about what the user copied. LOCAL model only — clipboard text never leaves the PC."""
-    messages = [{"role": "system", "content": CLIP_PROMPT.format(content=content)},
+    messages = [{"role": "system", "content": clean.prompt(CLIP_PROMPT).format(content=content)},
                 {"role": "user", "content": question or "What is this?"}]
     with _post(_body(messages, stream=False, options={"temperature": 0.5, "num_predict": 180})) as response:
         data = json.load(response)
     if "error" in data:
         raise RuntimeError(data["error"])
     sentences, tail = split_sentences(data["message"]["content"] + " ")
-    return [s for s in map(clean_for_speech, [*sentences, tail]) if s]
+    return _spoken([*sentences, tail])
 
 
 def errand(question: str, content: str, memory: Memory) -> list[str]:
     """Answer a read-only web lookup from a fetched page. LOCAL model only — the page never leaves the PC."""
-    messages = [{"role": "system", "content": ERRAND_PROMPT.format(content=content)},
+    messages = [{"role": "system", "content": clean.prompt(ERRAND_PROMPT).format(content=content)},
                 {"role": "user", "content": question or "What does it say?"}]
     with _post(_body(messages, stream=False, options={"temperature": 0.5, "num_predict": 200})) as response:
         data = json.load(response)
     if "error" in data:
         raise RuntimeError(data["error"])
     sentences, tail = split_sentences(data["message"]["content"] + " ")
-    return [s for s in map(clean_for_speech, [*sentences, tail]) if s]
+    return _spoken([*sentences, tail])
 
 
 POSTS_PROMPT = """You write social media posts for the user to publish under their own name. Write {count} different versions of one post{place}, each with its own angle. Reply with JSON only: {{"posts": ["...", "..."]}}.
@@ -277,7 +287,7 @@ def errand_step(task: str, observation: dict, steps: tuple[str, ...]) -> gate.Ac
 
 def notice(image_b64: str, memory: Memory, seeing: str) -> list[str]:
     """An unprompted reaction to what Zib sees. Local model only. [] when there is nothing to say."""
-    messages = [{"role": "system", "content": NOTICE_PROMPT.format(seeing=seeing)},
+    messages = [{"role": "system", "content": clean.prompt(NOTICE_PROMPT).format(seeing=seeing)},
                 {"role": "user", "content": "(React now, or SKIP.)", "images": [image_b64]}]
     with _post(_body(messages, stream=False, options={"temperature": 0.85, "num_predict": 70})) as response:
         data = json.load(response)
@@ -287,7 +297,7 @@ def notice(image_b64: str, memory: Memory, seeing: str) -> list[str]:
     if text.upper().startswith("SKIP"):
         return []
     sentences, tail = split_sentences(text + " ")
-    return [s for s in map(clean_for_speech, [*sentences, tail]) if s]
+    return _spoken([*sentences, tail])
 
 
 ROAST_PROMPT = """You are Zib, a tiny foul-mouthed white alien stuck on the user's desktop. The user just dared you to roast them. This is a screenshot of their screen right now. Say ONE brutal, funny line about what they are doing, choosing or avoiding, in one or two short sentences and under 28 words in total.
@@ -303,13 +313,13 @@ Reply with the line only: no quotes, no introduction.{earlier}"""
 def roast(image_b64: str, earlier: tuple[str, ...] = ()) -> str:
     """One line about what is on the screen. LOCAL model only, and without what Zib remembers, since it may be shared."""
     used = "\nYou already used these, so pick a different detail and a different joke:\n- " + "\n- ".join(earlier) if earlier else ""
-    messages = [{"role": "system", "content": ROAST_PROMPT.format(earlier=used)},
+    messages = [{"role": "system", "content": clean.prompt(ROAST_PROMPT).format(earlier=used)},
                 {"role": "user", "content": "Roast me.", "images": [image_b64]}]
     with _post(_body(messages, stream=False, options={"temperature": 1.0, "num_predict": 90})) as response:
         data = json.load(response)
     if "error" in data:
         raise RuntimeError(data["error"])
-    line = clean_for_speech(data["message"]["content"])
+    line = _say_it(data["message"]["content"])
     is_quoted = len(line) > 2 and line[0] == line[-1] == '"' and line.count('"') == 2
     return line[1:-1] if is_quoted else line
 

@@ -544,3 +544,14 @@ def test_roast_me_goes_from_his_words_to_a_clip(qt, make_zib, monkeypatch, tmp_p
     zib.mind._do_hear("Roast me")  # the mind has no thread of its own in these tests
     wait_until(qt, lambda: films)
     assert films == [("Nice tabs.", "roasts")] and "Nice tabs." in zib.voice.said
+
+
+def test_the_menu_switch_cleans_him_up_and_back(make_zib, monkeypatch, tmp_path):
+    monkeypatch.setattr(app_module.clean, "FLAG", tmp_path / "clean_speech.flag")
+    monkeypatch.setattr(app_module.clean, "_is_on", False)
+    zib = make_zib()
+    zib._is_ready = False
+    for word in ("darn", "damn"):
+        zib._toggle_clean()
+        zib._typed("hi")
+        assert zib.face._text == f"I'm still waking up. Hold your {word} horses."

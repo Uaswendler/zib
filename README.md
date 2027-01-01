@@ -6,7 +6,7 @@
 
 **A rude little alien that lives on your desktop — and runs entirely on your own machine.**
 
-![tests](https://img.shields.io/badge/tests-1052%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-1171%20passing-brightgreen)
 ![python](https://img.shields.io/badge/python-3.11-blue)
 ![platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![license](https://img.shields.io/badge/license-MIT-black)
@@ -124,7 +124,7 @@ All optional — set them as environment variables (the launcher sets the common
 
 ## ⚠️ Heads up
 
-Zib curses. A lot. He's a blunt, insulting companion by design — not a workplace assistant. He won't touch slurs or punch down, and he drops the act if you're genuinely upset, but if explicit language isn't your thing, he's not for you.
+Zib curses. A lot. He's a blunt, insulting companion by design — not a workplace assistant. He won't touch slurs or punch down, and he drops the act if you're genuinely upset, but if explicit language isn't your thing, right-click him and switch on **Clean speech**. He stays just as grumpy, minus the swearing, and he remembers the choice.
 
 ## How it works
 
@@ -136,7 +136,7 @@ A PySide6 transparent always-on-top window is his body. A background "mind" thre
 C:\AI\zib\venv\Scripts\python.exe -m pytest -q
 ```
 
-1052 tests, no network, no GPU required.
+1171 tests, no network, no GPU required.
 
 ## Credits
 
